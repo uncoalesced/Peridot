@@ -19,7 +19,7 @@ env:
   # sentence-transformers, llama-cpp-python, PyAudio) are stubbed by the tests,
   # so CI does not install them. Add a package here when a test starts importing it.
   # (v1.6.1 A23; requirements.lock, when generated, is for release installs.)
-  CI_DEPS: "Flask Flask-Limiter requests numpy pypdf cryptography psutil huggingface_hub packaging pytest pyyaml"
+  CI_DEPS: "Flask Flask-Limiter requests numpy pypdf cryptography psutil huggingface_hub packaging pytest pyyaml nvidia-ml-py"
 
 jobs:
   test:
