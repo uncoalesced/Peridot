@@ -5,7 +5,12 @@
 | Component | Licence | How Peridot uses it |
 |---|---|---|
 | LLMFit (AlexsJones/llmfit) | MIT | Ported logic in `core_system/modelfit.py`, catalog data (full text below) |
-| PolyStrata (Niko1221/VecSzn) | MIT | Engine reference (planned strata-poly integration) |
+| PolyStrata (simplexai-labs/PolyStrata; (c) 2026 Niko1221, VecSzn and contributors) | MIT | Optional `strata-poly` engine: the pinned release binary is fetched on demand (`scripts/fetch_engine.py`), never bundled; `core_system/providers/strata_poly.py` drives it |
+| PolyStrata `strata-gguf-preflight` crate ((c) 2026 Niko1221 and the Strata contributors) | MIT | Adapted source in `rust/crates/peridot-gguf` (GGUF v3 header and tensor-directory reader); notice kept in the file header and `LICENSE-strata` |
+| llama.cpp `llama-server` binary (ggml-org/llama.cpp, release b13071) | MIT | Optional child-process engine; pinned release archive fetched on demand, never bundled |
+| basalt (Jesús Gulfo) | MIT | Ideas (job-object child lifeline, bounded output drain) ported into `core_system/providers/llama_server.py`; optional external engine (`core_system/providers/basalt.py`) run from the user's own build with a user-supplied `.basalt` pack |
+| basalt THIRD_PARTY_LICENSES: Infernix / NInfer | Apache-2.0 | Components inside the external basalt engine; not part of Peridot |
+| basalt THIRD_PARTY_LICENSES: ggml | MIT | Components inside the external basalt engine; not part of Peridot |
 | llama.cpp / ggml | MIT | Inference via `llama-cpp-python`; `llama.cpp/gguf-py` metadata reader |
 | pypdf | BSD-3-Clause | PDF text extraction (`core_system/pdftext.py`) |
 | cryptography | Apache-2.0 OR BSD-3-Clause | pypdf AES decryption for encrypted PDFs |
@@ -13,6 +18,19 @@
 | ffmpeg | LGPL-2.1+ or GPL (depends on build) | External binary used by Whisper; not shipped with Peridot |
 
 PyMuPDF (AGPL-3.0) was removed in v1.6.1 and must not be reintroduced.
+
+## PolyStrata, llama-server and basalt (optional external engines)
+
+- PolyStrata: https://github.com/simplexai-labs/PolyStrata (MIT, (c) 2026 Niko1221 and the Strata
+  contributors, (c) 2026 VecSzn and the PolyStrata contributors). Peridot ships no PolyStrata binary. The only
+  PolyStrata code in Peridot is the adapted `strata-gguf-preflight` reader in `rust/crates/peridot-gguf`;
+  the user presses "Install engine" to fetch the pinned release archive (sha256-verified) into `tools/`.
+- llama.cpp / llama-server: https://github.com/ggml-org/llama.cpp (MIT, (c) the ggml authors). Same on-demand,
+  hash-pinned fetch of the Windows CUDA release archive and its CUDA runtime archive.
+- basalt: https://github.com/jesdga95/basalt (MIT, (c) 2026 Jesús Gulfo). Peridot ports two process-supervision
+  ideas and can launch a user-built basalt as an optional engine; nothing of basalt is bundled. basalt's own
+  `THIRD_PARTY_LICENSES` list Apache-2.0 (Infernix / NInfer) and MIT (ggml) components that remain with that engine.
+  Each project's full MIT text is in its repository's LICENSE file.
 
 ## LLMFit
 
