@@ -46,6 +46,7 @@ assert_main_process_offline()
 from core_system.prompting.constitution import (
     build_system_prompt,
     format_kernel_response,
+    get_chat_template,
     get_model_format,
     is_bare_tool_json,
     is_storable_answer,
@@ -600,22 +601,29 @@ def _acquire_kernel():
 
 
 def _stop_tokens(model_format):
-    if model_format == "llama3":
-        return ["<|eot_id|>", "<|start_header_id|>", "<|im_end|>"]
-    if model_format == "mistral":
-        # ponytail: was silently falling through to the ChatML stop
-        # tokens below, which never appear in Mistral output -- generation
-        # would have run to MAX_TOKENS every time instead of stopping at
-        # </s>. Untested against real hardware; verify a Mistral-Nemo run
-        # actually stops cleanly before trusting this.
-        return ["</s>", "[INST]"]
-    return ["<|im_end|>", "<|im_start|>"]
+    # One table for every format (constitution.get_chat_template). Mistral's "</s>"/"[INST]" stops are
+    # still untested on real hardware; verify a Mistral-Nemo run stops cleanly before trusting them.
+    return list(get_chat_template(model_format)["stop_tokens"])
 
 
 def _raw_text(prompt_text, text):
     """Generated text as the model sees it: a pre-seeded think opener at the
     end of the prompt (builder.THINK_SEED) is part of the reply."""
     return (THINK_SEED if prompt_text.endswith(THINK_SEED) else "") + text
+
+
+def _sampling(prompt_text, tag, model_name=""):
+    """Sampling params for one generate call: config.py values, or the Qwen4 presets (setting
+    sampling.qwen4_presets) when the model file is a Qwen4 one. Thinking = prompt ends in THINK_SEED."""
+    base = {"temperature": TEMPERATURE, "top_p": TOP_P, "top_k": TOP_K, "repeat_penalty": REPEAT_PENALTY}
+    if "qwen4" not in model_name.lower().replace("-", "").replace("_", "") \
+            or not settings.get("sampling.qwen4_presets"):
+        return base
+    if tag.startswith("tool_step"):
+        return {**base, "temperature": 0.2}
+    if prompt_text.endswith(THINK_SEED):
+        return {**base, "temperature": 1.0, "top_p": 0.95, "top_k": 20}
+    return {**base, "temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}
 
 
 def _make_generate(stops, max_tokens, delta_sink=None, cancellable=False):
@@ -660,10 +668,7 @@ def _make_generate(stops, max_tokens, delta_sink=None, cancellable=False):
             prompt_text,
             max_tokens=budget,
             stop=stops,
-            temperature=TEMPERATURE,
-            top_p=TOP_P,
-            top_k=TOP_K,
-            repeat_penalty=REPEAT_PENALTY,
+            **_sampling(prompt_text, tag, getattr(getattr(llm, "model_path", None), "name", "")),
             **({"on_chunk": on_chunk} if sink or cancellable else {}),
         )
         if sink:
