@@ -1,26 +1,22 @@
 ---
-
 name: Benchmark Report
-
 about: Share your local performance stats for the community.
-
-title: "\[BENCHMARK] "
-
+title: "[BENCHMARK] "
 labels: documentation
-
 assignees: ''
-
-
 
 ---
 
+**Hardware**
+- GPU:
+- CPU:
+- RAM:
 
+**Results**
+- Short response t/s:
+- Medium response t/s:
+- Long response t/s:
+- VRAM handoff latency (ms):
 
-\*\*Hardware Specs\*\*
-
-\- \*\*GPU:\*\* - \*\*CPU:\*\* - \*\*RAM:\*\* \*\*Performance Metrics\*\*
-
-\- \*\*Short Response t/s:\*\* - \*\*Medium Response t/s:\*\* - \*\*Long Response t/s:\*\* - \*\*VRAM Handoff Latency (ms):\*\* \*\*Peridot Version\*\*
-
-Which version are you running? (e.g., v1.2 Beta)
-
+**Peridot version**
+Which version are you running? (for example v1.6.1b0)
