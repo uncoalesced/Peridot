@@ -1,12 +1,18 @@
+import os
 import requests
-from core_system.telemetry.config.settings import UPSTREAM_LLAMA_HOST, UPSTREAM_LLAMA_PORT
 from core_system.audit import ghost
 
 class LlamaClient:
-    def __init__(self):
-        self.base_url = f"http://{UPSTREAM_LLAMA_HOST}:{UPSTREAM_LLAMA_PORT}"
+    """EXPERIMENTAL speculative slot restore. No default target: pass base_url
+    (e.g. the llama-server provider's own URL) or set ZAT_RESTORE_URL; with
+    neither, restore is disabled and restore_slot() is a no-op."""
+
+    def __init__(self, base_url=None):
+        self.base_url = (base_url or os.getenv("ZAT_RESTORE_URL") or "").rstrip("/") or None
 
     def restore_slot(self, slot_id=0) -> bool:
+        if not self.base_url:
+            return False
         try:
             r = requests.post(f"{self.base_url}/slots/{slot_id}/restore", json={}, timeout=5.0)
             if r.status_code == 200:
@@ -14,5 +20,5 @@ class LlamaClient:
                 return True
             return False
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-            ghost.error("[ZAT-SCS | CLIENT | OFFLINE] local llama-server is unreachable. Speculative restore bypassed.")
+            ghost.error("[ZAT-SCS | CLIENT | OFFLINE] restore target is unreachable. Speculative restore bypassed.")
             return False
