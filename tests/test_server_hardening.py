@@ -361,3 +361,19 @@ def test_invoke_runs_its_tool_loop_offline(invoke_srv, monkeypatch):
     srv.llm = ScriptedLLM(ANSWER, ANSWER)
     assert status(srv.invoke()) == 200
     assert seen["offline"] is True and seen["allow_files"] is True
+
+
+# --------------------------------------------------------------------------- B6 Qwen4 sampling presets
+
+def test_qwen4_sampling_presets(srv):
+    q4, seed = "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", srv.THINK_SEED
+    assert srv._sampling("x" + seed, "primary", q4) == {
+        "temperature": 1.0, "top_p": 0.95, "top_k": 20, "repeat_penalty": srv.REPEAT_PENALTY}
+    plain = srv._sampling("x", "primary", q4)
+    assert (plain["temperature"], plain["top_p"], plain["presence_penalty"]) == (0.7, 0.8, 1.5)
+    assert srv._sampling("x" + seed, "tool_step_1", q4)["temperature"] == 0.2
+    base = {"temperature": srv.TEMPERATURE, "top_p": srv.TOP_P, "top_k": srv.TOP_K,
+            "repeat_penalty": srv.REPEAT_PENALTY}
+    assert srv._sampling("x" + seed, "primary", "Qwen3-8B-Q4_K_M.gguf") == base
+    settings.update({"sampling.qwen4_presets": False})
+    assert srv._sampling("x" + seed, "primary", q4) == base
