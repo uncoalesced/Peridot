@@ -13,9 +13,9 @@ single file -- providers.is_hf_model_dir() decides that. Additive to the
 llama.cpp default path, never a replacement for it.
 
 Weights load in the folder's own dtype (dtype="auto"), whole-model onto CUDA
-when available, else CPU. No accelerate/device_map offload and no
-bitsandbytes quantisation: a model that does not fit in VRAM fails to load
-with a recoverable ProviderLoadError.
+when available, else CPU. device_map="auto" only when accelerate is installed; no
+bitsandbytes quantisation. A model that cannot fit free memory fails early with
+a recoverable ProviderLoadError.
 """
 
 from __future__ import annotations
@@ -69,6 +69,27 @@ def _cuda_usable(torch: Any) -> bool:
                    torch.__version__, major, minor)
     _audit("warning", f"PROVIDER | torch lacks sm_{major}{minor} kernels; using CPU.")
     return False
+
+
+def _check_fits(model_dir: Path, device: str, torch: Any) -> None:
+    """Fail early, with numbers, when the weights cannot fit in free memory."""
+    import psutil
+
+    need = sum(f.stat().st_size for f in model_dir.glob("*.safetensors"))
+    if device == "cuda":
+        have, where = torch.cuda.mem_get_info()[0], "GPU memory"
+        try:
+            import accelerate  # noqa: F401
+            have += psutil.virtual_memory().available  # device_map="auto" may offload to RAM
+            where = "GPU + system memory"
+        except ImportError:
+            pass
+    else:
+        have, where = psutil.virtual_memory().available, "system memory"
+    if need > have:
+        raise ProviderLoadError(
+            f"{model_dir.name} needs ~{need / 2**30:.1f} GiB but only {have / 2**30:.1f} GiB "
+            f"of {where} is free. Close other apps or pick a smaller/quantised model.")
 
 
 class StopTrimmer:
@@ -144,15 +165,20 @@ class TransformersProvider(BaseInferenceProvider):
             raise ProviderLoadError(f"transformers/torch unavailable: {e}") from e
 
         device = "cuda" if _cuda_usable(torch) else "cpu"
+        _check_fits(self.model_path, device, torch)
         _audit("info", f"PROVIDER | Loading {self.model_path.name} via {self.ENGINE} ({device}).")
         logger.info("Loading %s on %s", self.model_path.name, device)
         try:
             self._tokenizer = AutoTokenizer.from_pretrained(self.model_path, local_files_only=True)
-            # ponytail: whole model on one device; no accelerate offload, so a
-            # model larger than VRAM fails here. Add device_map when accelerate ships.
-            self._model = AutoModelForCausalLM.from_pretrained(
-                self.model_path, dtype="auto", local_files_only=True,
-            ).to(device)
+            kw: dict[str, Any] = {"dtype": "auto", "local_files_only": True, "low_cpu_mem_usage": True}
+            try:
+                import accelerate  # noqa: F401
+                kw["device_map"] = "auto"  # lets a too-big model spill to CPU instead of failing
+            except ImportError:
+                pass
+            self._model = AutoModelForCausalLM.from_pretrained(self.model_path, **kw)
+            if "device_map" not in kw:
+                self._model = self._model.to(device)
             self._model.eval()
         except Exception as e:
             self._model = self._tokenizer = None
@@ -218,7 +244,7 @@ class TransformersProvider(BaseInferenceProvider):
             "input_ids": input_ids,
             "attention_mask": torch.ones_like(input_ids),
             "max_new_tokens": max_new,
-            "repetition_penalty": params.get("repeat_penalty", 1.1),
+            "repetition_penalty": params.get("repeat_penalty", 1.0 if params.get("tools") else 1.1),
             "stopping_criteria": StoppingCriteriaList([_Stop()]),
             "streamer": streamer,
             "pad_token_id": tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
