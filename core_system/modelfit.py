@@ -57,13 +57,13 @@ REPO_RE = re.compile(r"^(?!\.)[\w.-]+/(?!\.)[\w.-]+$")  # no leading dot: blocks
 # ── Quant tables (models.rs) ────────────────────────────────────────────────
 LADDER = ["Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "Q3_K_M", "Q2_K"]
 QUANT_BPP = {"F16": 2.0, "BF16": 2.0, "Q8_0": 1.05, "Q6_K": 0.80, "Q5_K_M": 0.68,
-             "Q4_K_M": 0.58, "Q4_0": 0.58, "Q3_K_M": 0.48, "Q2_K": 0.37}
+             "Q4_K_M": 0.58, "Q4_0": 0.58, "IQ4_XS": 0.53, "Q3_K_M": 0.48, "Q2_K": 0.37}
 QUANT_BYTES = {"F16": 2.0, "BF16": 2.0, "Q8_0": 1.0, "Q6_K": 0.75, "Q5_K_M": 0.625,
-               "Q4_K_M": 0.5, "Q4_0": 0.5, "Q3_K_M": 0.375, "Q2_K": 0.25}
+               "Q4_K_M": 0.5, "Q4_0": 0.5, "IQ4_XS": 0.47, "Q3_K_M": 0.375, "Q2_K": 0.25}
 QUANT_SPEED = {"F16": 0.6, "BF16": 0.6, "Q8_0": 0.8, "Q6_K": 0.95, "Q5_K_M": 1.0,
-               "Q4_K_M": 1.15, "Q4_0": 1.15, "Q3_K_M": 1.25, "Q2_K": 1.35}
+               "Q4_K_M": 1.15, "Q4_0": 1.15, "IQ4_XS": 1.15, "Q3_K_M": 1.25, "Q2_K": 1.35}
 QUANT_PENALTY = {"F16": 0, "BF16": 0, "Q8_0": 0, "Q6_K": -1, "Q5_K_M": -2,
-                 "Q4_K_M": -5, "Q4_0": -5, "Q3_K_M": -8, "Q2_K": -12}
+                 "Q4_K_M": -5, "Q4_0": -5, "IQ4_XS": -6, "Q3_K_M": -8, "Q2_K": -12}
 # Preference order when picking a concrete GGUF file from a live repo.
 QUANT_PREF = ["Q8_0", "Q6_K", "Q6_K_L", "Q5_K_M", "Q5_K_S", "Q4_K_M", "Q4_K_S", "Q4_0",
               "Q3_K_M", "Q3_K_S", "Q2_K", "IQ4_XS", "IQ3_M", "IQ2_M", "IQ1_M"]
@@ -83,8 +83,13 @@ def _family_quant(q: str) -> str:
 
 # ── Run modes / fit levels (fit.rs) ─────────────────────────────────────────
 GPU, MOE_OFFLOAD, CPU_OFFLOAD, CPU_ONLY = "Gpu", "MoeOffload", "CpuOffload", "CpuOnly"
+MOE_TIER = "MoeTier"  # experts split VRAM / RAM / disk (core_system.tiering); the only mode allowed below Q4_K_M
 PERFECT, GOOD, MARGINAL, TOO_TIGHT = "Perfect", "Good", "Marginal", "TooTight"
-MODE_FACTOR = {GPU: 1.0, MOE_OFFLOAD: 0.8, CPU_OFFLOAD: 0.5, CPU_ONLY: 0.3}
+LEVELS = [PERFECT, GOOD, MARGINAL, TOO_TIGHT]
+# shortcut: MOE_TIER 0.6 is a guess (NVMe-fed cold experts); replace with the B0 measured tok/s ratio.
+MODE_FACTOR = {GPU: 1.0, MOE_OFFLOAD: 0.8, MOE_TIER: 0.6, CPU_OFFLOAD: 0.5, CPU_ONLY: 0.3}
+TIER_LADDER = ["Q4_K_M", "IQ4_XS", "Q3_K_M"]
+RAM_RESERVE_GB = 1.5  # OS + embedder, as the tier planner
 BACKEND_K = {"cuda": 220, "rocm": 180, "vulkan": 150, "sycl": 100, "metal": 160,
              "cpu_x86": 70, "cpu_arm": 90}
 WEIGHTS = {"general": (.45, .30, .15, .10), "coding": (.50, .20, .15, .15),
@@ -107,11 +112,16 @@ BANDWIDTH = [
 ]
 
 
-def gpu_bandwidth(name: str) -> float | None:
+def gpu_bandwidth(name: str, vram_gb: float = 0.0) -> float | None:
     low = name.lower()
     if any(w in low for w in ("laptop", "mobile", "max-q")):
         return None  # mobile SKUs share a number, not a memory bus (upstream #919)
-    return next((float(bw) for key, bw in BANDWIDTH if key in low), None)
+    # Whole tokens only: "m4" must not match a Quadro M4000.
+    bw = next((float(bw) for key, bw in BANDWIDTH
+               if re.search(r"(?<![a-z0-9])" + re.escape(key) + r"(?![a-z0-9])", low)), None)
+    if bw == 360 and 0 < vram_gb < 10:
+        return 240.0  # RTX 3060 8 GB: 128-bit bus, not the 12 GB card's 192-bit
+    return bw
 
 
 # ── Hardware ────────────────────────────────────────────────────────────────
@@ -271,7 +281,7 @@ def detect() -> Hardware:
             hw.unified, hw.backend = True, "metal"
             hw.vram_gb = hw.vram_free_gb = hw.ram_gb
         # ponytail: Linux AMD (rocm-smi) / Intel GPUs not probed; they fall back to CPU-only.
-        hw.bandwidth_gbps = gpu_bandwidth(hw.gpu_name) if hw.has_gpu else None
+        hw.bandwidth_gbps = gpu_bandwidth(hw.gpu_name, hw.vram_gb) if hw.has_gpu else None
     except Exception:
         pass
     return hw
@@ -281,7 +291,8 @@ def detect() -> Hardware:
 def kv_gb(m: dict, ctx: int) -> float:
     if m.get("layers") and m.get("head_dim"):
         kv_heads = m.get("kv_heads") or m.get("heads") or 8
-        return 2 * kv_heads * m["head_dim"] * ctx * 2 * m["layers"] / GIB
+        # kv_layers: hybrid models (Qwen3.5+/Qwen4) keep KV only in their full-attention layers
+        return 2 * kv_heads * m["head_dim"] * ctx * 2 * (m.get("kv_layers") or m["layers"]) / GIB
     return 0.000008 * m["params_b"] * ctx  # upstream coarse fallback (fp16 KV)
 
 
@@ -293,10 +304,10 @@ def mem_gb(m: dict, quant: str, ctx: int) -> float:
     return weights_gb(m["params_b"], quant) + kv_gb(m, ctx) + OVERHEAD_GB
 
 
-def best_quant(m: dict, budget: float, ctx: int) -> tuple[str, float, int] | None:
+def best_quant(m: dict, budget: float, ctx: int, ladder: list[str] = LADDER) -> tuple[str, float, int] | None:
     """First ladder quant whose memory fits the budget; retry once at half context."""
     for c in [ctx] + ([ctx // 2] if ctx // 2 >= 1024 else []):
-        for q in LADDER:
+        for q in ladder:
             mem = mem_gb(m, q, c)
             if mem <= budget:
                 return q, mem, c
@@ -331,7 +342,8 @@ def _months_since(date: str | None) -> int | None:
 
 def score(m: dict, quant: str, tps: float, mem: float, pool: float, level: str, use_case: str) -> float:
     name = m["name"].lower()
-    qp = m.get("active_b") or m["params_b"]
+    # Quality by size; a MoE counts as sqrt(total * active) (35B-A3B ~ a dense 10B). Speed uses active.
+    qp = math.sqrt(m["params_b"] * m["active_b"]) if m.get("active_b") else m["params_b"]
     base = 30 if qp < 1 else 45 if qp < 3 else 60 if qp < 7 else 75 if qp < 10 else 82 if qp < 20 else 89 if qp < 40 else 95
     bump = next((b for k, b in (("qwen", 2), ("deepseek", 3), ("llama", 2), ("mistral", 1), ("mixtral", 1),
                                  ("gemma", 1), ("starcoder", 1)) if k in name), 0)
@@ -377,28 +389,50 @@ class Fit:
                 f" ~{self.tps:4.0f} tok/s" + (f"  score {self.score}" if self.score else ""))
 
 
+ENGINE_DIR = Path(__file__).resolve().parent.parent / "tools" / "llama-server"
+_BACKEND_DLL = {"vulkan": "ggml-vulkan.dll", "rocm": "ggml-hip.dll", "sycl": "ggml-sycl.dll"}
+
+
+def can_offload(hw: Hardware) -> bool:
+    """True if an installed engine can run layers on this GPU. The bundled builds are CUDA (and Metal on
+    a Mac); an AMD/Intel card needs a llama-server build with its backend in tools/llama-server."""
+    if hw.unified or hw.backend in ("cuda", "metal"):
+        return True
+    dll = _BACKEND_DLL.get(hw.backend)
+    return bool(dll) and (ENGINE_DIR / dll).exists()
+
+
 def _pools(hw: Hardware) -> list[tuple[str, float]]:
     """Memory pools to try, best first (VRAM-first like upstream)."""
-    if not hw.has_gpu:
+    if not hw.has_gpu or not can_offload(hw):
         return [(CPU_ONLY, hw.ram_avail_gb)]
     if hw.unified:
         return [(GPU, hw.ram_gb)]
-    return [(GPU, hw.vram_gb), (CPU_OFFLOAD, hw.ram_avail_gb)]
+    return [(GPU, hw.vram_free_gb), (CPU_OFFLOAD, hw.ram_avail_gb)]  # FREE vram (audit MEM-F6a)
 
 
-def analyze(m: dict, hw: Hardware, use_case: str = "general") -> Fit:
+def analyze(m: dict, hw: Hardware, use_case: str = "general", ladder: list[str] = LADDER) -> Fit:
     ctx = min(m.get("ctx") or 4096, MAX_CTX)
     pools = _pools(hw)
     hit = None
     for i, (mode, pool) in enumerate(pools):
-        hit = best_quant(m, pool, ctx)
+        hit = best_quant(m, pool, ctx, ladder)
         if hit:
             break
         if i == 0 and mode == GPU and not hw.unified and m.get("active_b"):
-            for q in LADDER:  # MoE: active experts in VRAM, the rest in RAM
-                active = max(0.5, m["active_b"] * 1e9 * QUANT_BPP[q] / GIB * 1.1)
-                if active <= hw.vram_gb and weights_gb(m["params_b"] - m["active_b"], q) <= hw.ram_avail_gb:
+            for q in ladder:  # MoE: active experts + KV + overhead in VRAM, the other experts in RAM
+                active = max(0.5, m["active_b"] * 1e9 * QUANT_BPP[q] / GIB * 1.1) + kv_gb(m, ctx) + OVERHEAD_GB
+                if active <= hw.vram_free_gb and weights_gb(m["params_b"] - m["active_b"], q) <= hw.ram_avail_gb:
                     mode, hit = MOE_OFFLOAD, (q, active, ctx)
+                    break
+            if hit:
+                break
+            for q in TIER_LADDER:  # MoE tier plan: cold experts stay in the GGUF on disk (mmap)
+                active = max(0.5, m["active_b"] * 1e9 * QUANT_BPP[q] / GIB * 1.1) + kv_gb(m, ctx) + OVERHEAD_GB
+                rest = weights_gb(m["params_b"] - m["active_b"], q)
+                # shortcut: 25% of the experts warm in RAM is a guess until B0 measures the hit rate.
+                if active <= hw.vram_free_gb and hw.ram_avail_gb - RAM_RESERVE_GB >= rest * 0.25:
+                    mode, hit = MOE_TIER, (q, active, ctx)
                     break
             if hit:
                 break
@@ -430,26 +464,62 @@ def family(name: str) -> str:
 OFFICIAL_ORGS = {"qwen", "meta-llama", "google", "mistralai", "microsoft", "ibm-granite", "deepseek-ai",
                  "huggingfacetb", "liquidai", "allenai", "nvidia", "zai-org", "thudm", "coherelabs",
                  "cohereforai", "nousresearch", "tiiuae", "openai"}
-_CHAT_TUNED = re.compile(r"instruct|chat|-it\b|-it-|granite-[34]|thinking|hermes", re.I)
-_VISION = re.compile(r"-vl\b|-vl-|vision|omni|audio", re.I)
+# Not a chat model: base/pretrain, math/prover specialists, guard/reward classifiers, embedders.
+_JUNK = re.compile(r"(?<![a-z0-9])(base|pt|math|guard|reward|prover|embed\w*|rerank\w*)(?![a-z0-9])", re.I)
+_VISION = re.compile(r"-vl\b|-vl-|vision|omni|audio|ocr", re.I)
+# GGUF uploaders trusted for a first-run download (plus the official orgs themselves).
+QUANTIZER_ORGS = {"ggml-org", "unsloth", "bartowski", "lmstudio-community", "mradermacher"} | OFFICIAL_ORGS
+MAX_AGE_MONTHS = 18
+# Families whose turn format prompting/constitution.get_chat_template can write (chatml, llama3, mistral,
+# gemma, phi, granite). gpt-oss (harmony), GLM, Cohere and Nemotron templates are not supported yet.
+TEMPLATE_FAMILIES = {"qwen", "llama", "mistral", "gemma", "phi", "granite", "smollm", "lfm"}
+_NONCOMMERCIAL = re.compile(r"(?<![a-z])nc(?![a-z])|non-?commercial|research", re.I)  # cc-by-nc-4.0 etc.
+REC_LADDER = LADDER[:LADDER.index("Q4_K_M") + 1]  # a recommendation is Q4_K_M or better
+PINS_PATH = CATALOG_PATH.with_name("model_pins.json")
+
+
+def load_pins(path: Path = PINS_PATH) -> list[dict]:
+    """Vetted models that skip the name/age/download heuristics (never the fit check)."""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))["models"]
+    except (OSError, ValueError, KeyError):
+        return []
 
 
 def first_run_ok(m: dict, use_case: str = "general") -> bool:
-    """Official, chat-tuned, and text-only unless the use case asks for vision."""
+    """Official chat model, GGUF from a trusted uploader, text-only unless the use case asks for vision."""
     name = m["name"]
-    if name.split("/")[0].lower() not in OFFICIAL_ORGS or not _CHAT_TUNED.search(name):
+    if name.split("/")[0].lower() not in OFFICIAL_ORGS or _JUNK.search(name.split("/")[-1]):
+        return False
+    if ((m.get("repos") or [""])[0].split("/")[0].lower()) not in QUANTIZER_ORGS:
+        return False
+    months = _months_since(m.get("date"))
+    if months is None or months > MAX_AGE_MONTHS:
         return False
     return use_case == "multimodal" or not (_VISION.search(name) or "vision" in (m.get("use_case") or "").lower())
 
 
 def recommend(hw: Hardware, n: int = 3, use_case: str = "general", resolve: bool = False,
-              catalog: list[dict] | None = None, min_downloads: int = 10_000) -> list[Fit]:
-    """Top-n fitting catalog models, one per family. resolve=True asks HF for the concrete file."""
+              catalog: list[dict] | None = None, min_downloads: int = 10_000,
+              pins: list[dict] | None = None, allow_noncommercial: bool = False) -> list[Fit]:
+    """Top-n fitting catalog models, one per family. resolve=True asks HF for the concrete file.
+
+    Pinned models (model_pins.json) skip first_run_ok/min_downloads; a pin is a full catalog row or
+    just {"name"} of a catalog row. Everything must fit at Q4_K_M or better."""
     # ponytail: org allowlist + min_downloads keep re-uploads/fine-tunes out of a first-run pick;
     # upstream ranks all. Any other repo is still reachable through check_repo().
-    models = [m for m in (catalog if catalog is not None else load_catalog())
-              if m.get("downloads", 0) >= min_downloads and first_run_ok(m, use_case)]
-    fits = [f for f in (analyze(m, hw, use_case) for m in models) if f.level != TOO_TIGHT]
+    cat = catalog if catalog is not None else load_catalog()
+    by_name = {m["name"]: m for m in cat}
+    pinned = [p if "params_b" in p else by_name.get(p["name"]) for p in (load_pins() if pins is None else pins)]
+    pinned = [m for m in pinned if m]
+    names = {m["name"] for m in pinned}
+    models = pinned + [m for m in cat if m["name"] not in names
+                       and m.get("downloads", 0) >= min_downloads and first_run_ok(m, use_case)]
+    models = [m for m in models if family(m["name"]) in TEMPLATE_FAMILIES]
+    if not allow_noncommercial:  # unknown licence counts as not cleared, except for a vetted pin
+        models = [m for m in models if (m["name"] in names or m.get("license"))
+                  and not _NONCOMMERCIAL.search(m.get("license") or "")]
+    fits = [f for f in (analyze(m, hw, use_case, REC_LADDER) for m in models) if f.level != TOO_TIGHT]
     fits.sort(key=lambda f: (-f.score, f.name))
     picks, seen = [], set()
     for f in fits:
@@ -570,9 +640,10 @@ def check_repo(repo_id: str, hw: Hardware, info: dict | None = None, tree: list 
                 break
         f = Fit(key, quant, mode, level, mem, pool, estimate_tps(p_b, quant, hw, mode), ctx=ctx,
                 repo=repo_id, files=paths, size_gb=size / GIB)
-        fits.append((rank, _quant_rank(quant), -size, f))
-    fits.sort(key=lambda t: t[:3])
-    # Best pool first (VRAM over spill-to-RAM), then the QUANT_PREF order.
+        fits.append((rank, LEVELS.index(level), _quant_rank(quant), -size, f))
+    fits.sort(key=lambda t: t[:4])
+    # Best pool first (VRAM over spill-to-RAM), then fit level (a Perfect Q4_K_M beats a Marginal
+    # Q6_K), then the QUANT_PREF order.
     chosen = next((f for r, *_, f in fits if r < len(pools)), None)
     return RepoCheck(repo_id, kind, params_b, ctx, [f for *_, f in fits], chosen)
 
