@@ -22,6 +22,7 @@ Each module is imported in a subprocess. A module that calls sys.exit(), aborts
 on a missing GPU, or blocks would otherwise take the whole test session with it.
 """
 
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -91,6 +92,12 @@ ENV_DEPENDENT = {
        for m in ("core_system.memory.embedder",
                  "core_system.memory.ephemeral_cache",
                  "core_system.memory.vault")},
+    # Heavy optional deps that CI does not install.
+    **{m: (importlib.util.find_spec("torch") is None, "torch not installed")
+       for m in ("benchmarking.benchmark_memory_bandwidth",
+                 "benchmarking.benchmark_vram_hammer")},
+    "core_system.ears": (importlib.util.find_spec("speech_recognition") is None,
+                         "speech_recognition not installed"),
 }
 
 ALL_MODULES = _discover()
