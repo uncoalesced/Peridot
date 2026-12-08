@@ -501,11 +501,30 @@ def print_summary(install_dir: Path, model_file: str) -> None:
     print("Codex / Gemini CLI setup: mcp/README.md\n")
 
 
+def unsupported_python(version=None):
+    """Why this interpreter can't install Peridot, or "" if it can (issue #62).
+
+    The pinned CUDA torch wheels exist for cp311/cp312 only and numpy 1.26.4 has
+    no cp313 wheel, so any other Python fails deep inside pip with "not a
+    supported wheel". Say so up front instead.
+    """
+    major, minor = (version or sys.version_info)[:2]
+    if (major, minor) in ((3, 11), (3, 12)):
+        return ""
+    return (f"Python {major}.{minor} is not supported. Peridot needs Python 3.11 or 3.12 "
+            f"(64-bit). Install one from python.org, create a venv with it, and rerun this wizard.")
+
+
 def main():
     try:
         clear_screen()
         print_banner()
         if not wait_for_enter("Initialize Setup?"): sys.exit(0)
+
+        problem = unsupported_python()
+        if problem:
+            print(f"\n{Colors.RED}[ERROR] {problem}{Colors.ENDC}")
+            sys.exit(1)
 
         if sys.prefix == sys.base_prefix:
             print(f"\n{Colors.YELLOW}[WARN] Not running inside a virtual environment. Peridot's packages will go into")
