@@ -50,11 +50,11 @@ def test_requirements_are_valid_pep508_and_do_not_pin_refused_turbovec():
     # refuses it and uses the numpy fallback -- pinning it installs dead weight.
     assert "turbovec" not in by_name
 
-    # PyPDF2 used to be asserted here, but nothing imports it -- PDF extraction
-    # goes through PyMuPDF/fitz (core_system/memory/vault.py) -- so it was
-    # dropped when requirements.txt was trimmed to actually-imported packages.
+    # v1.6.1 A24: PDF text goes through pypdf (core_system/pdftext.py). PyMuPDF
+    # is AGPL-3.0 and must not come back into an MIT repo's requirements.
     assert "pypdf2" not in by_name
-    assert "pymupdf" in by_name, "PDF ingestion depends on PyMuPDF"
+    assert "pymupdf" not in by_name
+    assert "pypdf" in by_name and "cryptography" in by_name, "PDF ingestion (incl. AES PDFs)"
 
     # These must stay pinned, but assert *that* they are pinned rather than to
     # which version: exact-string assertions here broke on every routine bump

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -48,7 +49,7 @@ from pathlib import Path
 GIB = 1024 ** 3
 HF = "https://huggingface.co"
 UA = {"User-Agent": "Peridot"}
-CATALOG_PATH = Path(__file__).resolve().parent.parent / "config" / "model_catalog.json"
+CATALOG_PATH = Path(__file__).resolve().parent / "data" / "model_catalog.json"
 OVERHEAD_GB = 0.5          # runtime context + buffers (models.rs estimate_memory_gb)
 MAX_CTX = 8192             # estimation context cap (fit.rs)
 REPO_RE = re.compile(r"^(?!\.)[\w.-]+/(?!\.)[\w.-]+$")  # no leading dot: blocks "." / ".." segments
@@ -586,57 +587,108 @@ class Cancelled(Exception):
     """Download cancelled; the .part file is kept so the next call resumes."""
 
 
-def download(url: str, dest, progress=None, cancel=None, timeout: int = 30) -> Path:
-    """Stream url -> dest via dest.part, resuming with a Range request when .part exists."""
-    dest = Path(dest)
-    if dest.exists():
-        return dest
-    part = dest.with_name(dest.name + ".part")
+class _Mismatch(OSError):
+    """Downloaded bytes do not match the expected size/sha256."""
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _fetch(url, dest, part, progress, cancel, timeout, expected_size, sha256):
     done = part.stat().st_size if part.exists() else 0
     headers = dict(UA, **({"Range": f"bytes={done}-"} if done else {}))
+    complete = False
     try:
         resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout)
     except urllib.error.HTTPError as e:
-        if e.code == 416 and done:  # range starts at EOF: the .part is already complete
-            os.replace(part, dest)
-            return dest
-        raise
-    with resp:
-        if done and resp.status != 206:
-            done = 0  # server ignored Range: start over
-        length = int(resp.headers.get("Content-Length") or 0)
-        total = length + done if length else 0
-        with open(part, "ab" if done else "wb") as f:
-            while True:
-                if cancel is not None and cancel.is_set():
-                    raise Cancelled(str(part))
-                chunk = resp.read(1 << 20)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if progress:
-                    progress(done, total)
-    if total and done < total:
-        raise OSError(f"Incomplete download ({done}/{total} bytes); rerun to resume.")
+        if e.code != 416 or not done:
+            raise
+        resp, complete = None, True  # range starts at EOF: .part may be complete; verified below
+    total = expected_size or (done if complete else 0)  # 416 w/o expected: server says .part covers the file
+    if resp is not None:
+        with resp:
+            if done and resp.status != 206:
+                done = 0  # server ignored Range: start over
+            length = int(resp.headers.get("Content-Length") or 0)
+            total = expected_size or (length + done if length else 0)
+            with open(part, "ab" if done else "wb") as f:
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled(str(part))
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total)
+                f.flush()
+                os.fsync(f.fileno())  # durable before the rename makes it look finished
+    if not total:  # no expected size and no Content-Length: nothing proves it is whole
+        raise _Mismatch("Cannot verify download: no expected size and no Content-Length.")
+    if done != total:
+        if done > total:
+            part.unlink(missing_ok=True)
+        raise _Mismatch(f"Size mismatch ({done}/{total} bytes).")
+    if sha256 and _sha256_file(part) != sha256.lower():
+        part.unlink(missing_ok=True)
+        raise _Mismatch("sha256 mismatch.")
     os.replace(part, dest)
     return dest
 
 
+def download(url: str, dest, progress=None, cancel=None, timeout: int = 30,
+             expected_size: int | None = None, sha256: str | None = None) -> Path:
+    """Stream url -> dest via dest.part (Range-resumed), verified before the final rename.
+
+    expected_size / sha256 come from the HF tree entry (size, lfs.oid). An existing dest is
+    kept only if its size matches expected_size (unchecked when unknown); one retry on mismatch.
+    """
+    dest = Path(dest)
+    if dest.exists():
+        if expected_size is None or dest.stat().st_size == expected_size:
+            return dest
+        dest.unlink()
+    part = dest.with_name(dest.name + ".part")
+    try:
+        return _fetch(url, dest, part, progress, cancel, timeout, expected_size, sha256)
+    except _Mismatch:
+        return _fetch(url, dest, part, progress, cancel, timeout, expected_size, sha256)
+
+
+def _tree_expectations(repo: str) -> dict[str, tuple[int, str | None]]:
+    """path -> (size, lfs sha256) from the HF tree. shortcut: first page only, like check_repo."""
+    tree = _get_json(f"{HF}/api/models/{repo}/tree/main?recursive=true")
+    return {e["path"]: ((e.get("lfs") or {}).get("size") or e.get("size") or 0, (e.get("lfs") or {}).get("oid"))
+            for e in tree if e.get("type") == "file" and e.get("path")}
+
+
 def download_repo_files(repo: str, files: list[str], dest_dir, progress=None, cancel=None,
-                        total_bytes: int = 0) -> list[Path]:
-    """Fetch several files of one repo into dest_dir; progress gets running totals across files."""
+                        total_bytes: int = 0, expected: dict | None = None) -> list[Path]:
+    """Fetch several files of one repo into dest_dir; progress gets running totals across files.
+
+    expected maps path -> (size, sha256|None); fetched from the HF tree when omitted."""
     if not REPO_RE.match(repo or ""):
         raise ValueError(f"Invalid Hugging Face repo id: {repo!r}")
     root = Path(dest_dir).resolve()
+    for path in files:
+        if not safe_path(path) or not (root / path).resolve().is_relative_to(root):
+            raise ValueError(f"Refusing unsafe path: {path!r}")
+    if expected is None:
+        expected = _tree_expectations(repo)
     out, base = [], 0
     for path in files:
         target = (root / path).resolve()
-        if not safe_path(path) or not target.is_relative_to(root):
-            raise ValueError(f"Refusing unsafe path: {path!r}")
         target.parent.mkdir(parents=True, exist_ok=True)
         cb = (lambda d, t, b=base: progress(b + d, total_bytes or t)) if progress else None
-        out.append(download(hf_url(repo, path), target, cb, cancel))
+        size, sha = expected.get(path, (0, None))
+        out.append(download(hf_url(repo, path), target, cb, cancel,
+                            expected_size=size or None, sha256=sha))
         base += target.stat().st_size
     return out
 

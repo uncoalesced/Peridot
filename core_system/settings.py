@@ -25,6 +25,11 @@ DEFAULTS = {
     "allow.folders": [],
     "invocation.idle_unload_s": 300,
     "invocation.review_timeout_s": 120,
+    # /invoke privacy gates (v1.6.1): the server never returns a raw answer for
+    # return_mode "full" unless allow_full, and never lets a delegated job
+    # write files unless allow_writes.
+    "invoke.allow_full": False,
+    "invoke.allow_writes": False,
     "plugins.approved": {},
     "model.active": "",
     # Computer use (core_system/computer): scaffold only in v1.6.0, off.

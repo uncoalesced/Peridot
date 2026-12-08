@@ -6,6 +6,52 @@ All notable changes to the Peridot Sovereign Kernel are documented in this file.
 
 ---
 
+## [1.6.1b0] - Unreleased
+
+**Release Summary:** Delegated jobs stay private, Peridot starts on machines without an NVIDIA GPU, and commands now need a leading slash.
+
+### Breaking changes
+
+- **Commands need a leading `/`.** `/help`, `/clear`, `/status`, `/ingest`, `/vault <query>`, `/research ...` and `/exit` still work. A message that only starts with one of those words now goes to the model. Before, "exit strategy for my startup?" shut the engine down and "help me debug this" showed the menu.
+
+### Added
+
+- **agent-wire web engine.** The installer can pull agent-wire into `tools/agent-wire`. When it is present, `web_search`, `web_fetch` and `wire_cite` run through it (`wire_research` was removed in v1.6.1: agent-wire has no SSRF hook for it) (`core_system/extensions/wire_runner.py`); without it, the bundled plugin is used as before.
+- **Starts without an NVIDIA driver.** If NVML is missing (Mac, AMD, Intel, CPU-only), the kernel logs a warning and runs without VRAM arbitration instead of exiting.
+
+### Security
+
+- **Sovereign Invocation no longer offers network tools.** A delegated `/invoke` job reads your files, so its tool list now drops every plugin with network access, whatever the web setting. Before, a file with hidden instructions could get its contents sent to a URL through `web_fetch` before review mode ran.
+- **agent-wire cannot be turned into a file writer.** The model's text is always passed after `--`, so a query like `-o<path>` can no longer become a CLI option.
+- **agent-wire `web_fetch` blocks private addresses** (localhost, LAN, link-local, cloud metadata, non-http schemes), using the same check as the bundled plugin. Redirects inside agent-wire are not re-checked yet.
+- **agent-wire gets a trimmed environment.** It no longer inherits `API_KEY` or `PERIDOT_AUTH_TOKEN`. Only the copy in `tools/agent-wire` is used; a `wire` found on PATH is ignored.
+- **File tools never reach Peridot's own folder.** Even when an allowlisted folder contains the Peridot install, its settings, code and ledger are refused, so the model cannot widen its own allowlist.
+
+### Fixed
+
+- **`/exit` closes the window.** Before, it left the input stuck on STOP.
+- **PANIC recovers on its own.** After a VRAM spike (for example a game opened while Peridot idled), the kernel returns to IDLE once VRAM drops. Before, every request answered 503 until a restart.
+- **Deleting the active chat** starts a fresh one instead of failing the next message with "FOREIGN KEY constraint failed".
+- **Switching chats mid-reply** saves the answer in the chat it was asked in.
+- **Answer cache:** only used for the first message of a chat (follow-ups like "summarize the above" no longer get another chat's answer), capped at 256 entries, and emptied after ingest.
+- **PDF ingest no longer loses documents.** The vault is saved after each PDF, before the PDF moves to `processed/`. A failed save is reported as an error. A corrupt index is kept as `*.corrupt-<time>` instead of being overwritten.
+- **`write_file` is atomic** (temp file + replace), and `/shutdown` waits up to 30 s for a running job before exiting.
+- **`/ingest` and VRAM reclaim wait for a running reply** instead of changing the index or the KV state under it.
+- **SearXNG with agent-wire:** the URL is passed through `WIRE_SEARXNG_URL`. Before, any SearXNG setting made every search fail.
+- **Windows install (issue #62):** CUDA wheels for Python 3.11, 3.12 and 3.13, and more `nvidia-smi` locations checked.
+- **Model swap dropdown:** fixed a `KeyError` crash in the popdown check.
+
+### Testing
+
+- New tests for the `/invoke` tool list, CLI-argument handling, private-address refusal, the wire environment, starting without NVML, PANIC recovery, the slash rule, `/exit`, session handling, install-folder blocking and atomic writes. `tests/test_wire_runner.py` now runs on temporary settings and no longer changes the real install.
+
+### Known limitations
+
+- Starting without NVML was tested with a simulated missing driver, not on a real Mac, AMD or Intel machine.
+- The vector index file itself is not written atomically yet; only its metadata is.
+
+---
+
 ## [v1.6.1-beta] - 2026-10-03
 
 **Release Summary:** Know what your machine can run before you download it, and the first step toward Hugging Face safetensors models.

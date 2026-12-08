@@ -20,6 +20,7 @@ When the official turbovec package is installed, this wrapper delegates to it.
 For development/testing, a pure-Python fallback is provided.
 """
 
+import os
 import numpy as np
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict
@@ -136,15 +137,10 @@ class IdMapIndex:
         self._next_idx = end
 
     def list_ids(self) -> list:
-        if hasattr(self, "id_to_doc"):
-            return list(self.id_to_doc.keys())
-        if hasattr(self, "ids"):
-            return list(self.ids)
-        if hasattr(self, "_id_to_idx"):
-            return list(self._id_to_idx.keys())
-        if TURBOVEC_NATIVE and hasattr(self._native_index, "list_ids"):
-            return list(self._native_index.list_ids())
-        return []
+        if TURBOVEC_NATIVE:
+            native = getattr(self._native_index, "list_ids", None)
+            return list(native()) if callable(native) else list(self._id_to_idx.keys())
+        return list(self._id_to_idx.keys())
 
     def search(
         self,
@@ -325,9 +321,15 @@ class IdMapIndex:
                 for idx in np.flatnonzero(self._alive[:self._next_idx]).tolist()
                 if idx in self._idx_to_id
             ]
+            # Each file goes to .tmp then os.replace: a crash never leaves a torn file.
+            vectors_path = save_dir / "vectors.safetensors"
             if valid_vectors:
                 vector_array = np.stack([vec for _, vec in valid_vectors])
-                save_file({"vectors": vector_array}, str(save_dir / "vectors.safetensors"))
+                tmp_vectors = save_dir / "vectors.safetensors.tmp"
+                save_file({"vectors": vector_array}, str(tmp_vectors))
+                os.replace(tmp_vectors, vectors_path)
+            elif vectors_path.exists():
+                vectors_path.unlink()  # empty index must not resurrect old rows
 
             # Save ID mappings as JSON
             compact_id_to_idx = {
@@ -345,8 +347,10 @@ class IdMapIndex:
                 "bit_width": self.bit_width,
                 "next_idx": len(valid_vectors)
             }
-            with open(save_dir / "metadata.json", "w", encoding="utf-8") as f:
+            tmp_meta = save_dir / "metadata.json.tmp"
+            with open(tmp_meta, "w", encoding="utf-8") as f:
                 json.dump(meta, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_meta, save_dir / "metadata.json")
 
             ghost.info(f"TURBOVEC | Index saved to {path} (vectors: {self.size})")
 
@@ -385,6 +389,9 @@ class IdMapIndex:
                 self._id_to_idx = meta["id_to_idx"]
                 self._idx_to_id = {int(k): v for k, v in meta["idx_to_id"].items()}
                 self._next_idx = meta["next_idx"]
+                if self._next_idx != len(self._matrix) or len(self._id_to_idx) > len(self._matrix):
+                    # Torn pair (crash between the two files): the caller re-embeds.
+                    raise ValueError("turbovec index files disagree (vectors vs ids)")
 
             ghost.info(f"TURBOVEC | Index loaded from {path} (vectors: {self.size})")
 

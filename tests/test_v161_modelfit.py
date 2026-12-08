@@ -297,7 +297,7 @@ def test_download_416_completes_full_part(server, tmp_path):
 
 # ── catalog ─────────────────────────────────────────────────────────────────
 def test_catalog_schema_and_size():
-    path = ROOT / "config" / "model_catalog.json"
+    path = ROOT / "core_system" / "data" / "model_catalog.json"
     assert path.stat().st_size < 1_000_000
     doc = json.loads(path.read_text(encoding="utf-8"))
     assert "MIT" in doc["_license"] and "llmfit" in doc["_source"].lower()

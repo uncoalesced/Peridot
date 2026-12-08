@@ -18,6 +18,7 @@ from core_system.extensions import tools
 from core_system.invocation import filetools  # noqa: F401 - registers the file tool handlers
 from core_system.prompting.builder import THINK_SEED
 from core_system.prompting.constitution import get_chat_template
+from core_system.prompting.sanitize import neutralize
 
 try:
     from core_system.audit import ghost
@@ -46,11 +47,12 @@ def tool_turn(model_format, content, thinking=False):
     return f"{end}{tmpl['user_start']}{content}{tmpl['assistant_start']}{seed}"
 
 
-def dispatch(name, arguments, emit=None, allow_files=False):
-    """tools.dispatch plus the stream's {"tool", "status"} events."""
+def dispatch(name, arguments, emit=None, allow_files=False, offline=False):
+    """tools.dispatch plus the stream's {"tool", "status"} events (with url/path when given)."""
     if emit:
-        emit({"tool": name, "status": "start"})
-    out = tools.dispatch(name, arguments, allow_files=allow_files)
+        target = {k: str(arguments[k])[:200] for k in ("url", "path") if isinstance(arguments, dict) and k in arguments}
+        emit({"tool": name, "status": "start", **target})
+    out = tools.dispatch(name, arguments, allow_files=allow_files, **({"offline": True} if offline else {}))
     if emit:
         emit({"tool": name, "status": "ok"} if out["ok"]
              else {"tool": name, "status": "error", "error": str(out["error"])[:200]})
@@ -58,7 +60,7 @@ def dispatch(name, arguments, emit=None, allow_files=False):
 
 
 def run_tool_loop(prompt, generate, model_format, *, allowed=None, allow_files=False,
-                  emit=None, max_steps=MAX_TOOL_STEPS, thinking=False, first=None):
+                  emit=None, max_steps=MAX_TOOL_STEPS, thinking=False, first=None, offline=False):
     """Generate; while the output calls tools, run them and generate again.
 
     Returns (output, prompt, calls): the last generation, the prompt it ran
@@ -83,11 +85,11 @@ def run_tool_loop(prompt, generate, model_format, *, allowed=None, allow_files=F
             if allowed is not None and name not in allowed:
                 out = {"ok": False, "result": "", "error": f"Unknown tool: {name!r}"}
             else:
-                out = dispatch(name, args, emit, allow_files)
+                out = dispatch(name, args, emit, allow_files, offline)
             calls.append({"name": name, "ok": out["ok"],
                           "ms": int((time.monotonic() - started) * 1000)})
-            payload = ({"name": name, "result": str(out["result"])[:RESULT_CAP]} if out["ok"]
-                       else {"name": name, "error": str(out["error"])[:RESULT_CAP]})
+            payload = ({"name": name, "result": neutralize(str(out["result"])[:RESULT_CAP])} if out["ok"]
+                       else {"name": name, "error": neutralize(str(out["error"])[:RESULT_CAP])})
             responses.append(f"<tool_response>\n{json.dumps(payload, ensure_ascii=False)}\n</tool_response>")
         content = "\n".join(responses)
         if len(calls) >= max_steps:

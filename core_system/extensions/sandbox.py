@@ -9,7 +9,7 @@
 Run one untrusted plugin tool function in a short-lived child interpreter.
 
 Spawn pattern mirrors core_system/model_fetch.py::_spawn_fetch_child: JSON
-payload on argv, shell=False, no console window, result as JSON on the last
+payload on stdin, shell=False, no console window, result as JSON on the last
 stdout line. The child (sandbox_child.py) applies OS resource limits and an
 audit-hook policy before importing the plugin.
 
@@ -21,6 +21,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -37,6 +38,34 @@ CHILD_PATH = Path(__file__).with_name("sandbox_child.py")
 
 # Just enough environment for the interpreter to start; no user secrets.
 _ENV_KEEP = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "PATH", "LANG", "LC_ALL"}
+
+
+MAX_CAPTURE = 1024 * 1024  # bytes kept per stream; the rest is drained and dropped
+
+
+def _read_capped(stream, buf: bytearray, cap: int) -> None:
+    """Keep the first `cap` bytes, keep draining so the child never blocks on a full pipe."""
+    try:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                return
+            if len(buf) < cap:
+                buf += chunk[: cap - len(buf)]
+    except (OSError, ValueError):
+        pass
+
+
+def _feed(stream, data: bytes) -> None:
+    try:
+        stream.write(data)
+    except OSError:
+        pass  # child exited early
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
 
 
 def _audit(level: str, message: str) -> None:
@@ -76,31 +105,39 @@ def run_tool(plugin_dir: Path, entry: str, tool: str, args: dict, policy: dict,
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
 
     started = time.monotonic()
+    proc = subprocess.Popen(  # nosec B603 - fixed argv, no shell
+        [sys.executable, "-I", str(CHILD_PATH)],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        shell=False, **kwargs,
+    )
+    bufs = {"out": bytearray(), "err": bytearray()}
+    threads = [
+        threading.Thread(target=_read_capped, args=(proc.stdout, bufs["out"], MAX_CAPTURE), daemon=True),
+        threading.Thread(target=_read_capped, args=(proc.stderr, bufs["err"], MAX_CAPTURE), daemon=True),
+        threading.Thread(target=_feed, args=(proc.stdin, json.dumps(payload).encode("utf-8")), daemon=True),
+    ]
+    for t in threads:
+        t.start()
     try:
-        # ponytail: payload rides on argv (~32K chars on Windows); move to stdin if tool args grow.
-        proc = subprocess.run(  # nosec B603 - fixed argv, no shell
-            [sys.executable, "-I", str(CHILD_PATH), json.dumps(payload)],
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            shell=False,
-            **kwargs,
-        )
+        proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
         _audit("warning", f"[SANDBOX] {label} timeout after {timeout}s")
         return _result(False, error="timeout")
+    for t in threads:
+        t.join(5)
     elapsed = time.monotonic() - started
+    proc.stdout_text = bytes(bufs["out"]).decode("utf-8", "replace")
+    proc.stderr_text = bytes(bufs["err"]).decode("utf-8", "replace")
 
-    lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    lines = [ln for ln in proc.stdout_text.splitlines() if ln.strip()]
     try:
         data = json.loads(lines[-1])
         if not isinstance(data, dict):
             raise ValueError("not an object")
     except (IndexError, ValueError):
-        stderr_tail = (proc.stderr or "")[-500:]
+        stderr_tail = proc.stderr_text[-500:]
         _audit("warning", f"[SANDBOX] {label} child failed rc={proc.returncode}: {stderr_tail!r}")
         return _result(False, error=f"sandbox child failed (rc={proc.returncode}): {stderr_tail}")
 

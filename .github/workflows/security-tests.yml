@@ -7,37 +7,98 @@ on:
   pull_request:
     branches:
       - main
+  schedule:
+    # Weekly dependency vulnerability audit (pip-audit job below only).
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  # Only what the tests import. Heavy runtime deps (torch, whisper,
+  # sentence-transformers, llama-cpp-python, PyAudio) are stubbed by the tests,
+  # so CI does not install them. Add a package here when a test starts importing it.
+  # (v1.6.1 A23; requirements.lock, when generated, is for release installs.)
+  CI_DEPS: "Flask Flask-Limiter requests numpy pypdf cryptography psutil huggingface_hub packaging pytest pyyaml"
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        include:
+          # Windows-only behaviour: the job-object sandbox, the relay and the
+          # import smoke test (Win32 tray / tkinter paths).
+          - os: windows-latest
+            tests: "tests/test_v160_sandbox.py tests/test_v160_relay.py tests/test_import_smoke.py"
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11" # matches requires-python in pyproject.toml
           cache: "pip"
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y portaudio19-dev
-
       - name: Install dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          # Dev tooling (pytest, ruff, pre-commit, detect-secrets, packaging)
-          # is declared in pyproject.toml, so it no longer needs an ad-hoc
-          # `pip install pytest` here.
-          pip install -e ".[dev]"
+          pip install $CI_DEPS
 
-      # Collects tests/ per [tool.pytest.ini_options] in pyproject.toml. The
-      # security suite is included: its python_files pattern matches
-      # *_tests.py, so security_tests.py runs here too rather than separately.
+      # Collects tests/ per [tool.pytest.ini_options] in pyproject.toml; the
+      # security suite is included (python_files matches *_tests.py).
       - name: Run test suite
+        shell: bash
         run: |
-          pytest
+          python -m pytest -q ${{ matrix.tests }}
+
+  wheel:
+    if: github.event_name != 'schedule'
+    name: Wheel smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Build wheel
+        run: |
+          python -m pip install build
+          python -m build --wheel
+
+      # --no-deps: the check is that bundled data files and modules ship in the
+      # wheel, not that the heavy runtime dependencies resolve.
+      - name: Install wheel in a clean venv and import
+        run: |
+          python -m venv /tmp/wheelvenv
+          /tmp/wheelvenv/bin/pip install --no-deps dist/*.whl
+          cd /tmp
+          /tmp/wheelvenv/bin/python -c "import core_system.security, core_system.prompting.constitution as c, core_system.modelfit as m; assert c.CONSTITUTION_PATH.exists() and m.CATALOG_PATH.exists()"
+
+  pip-audit:
+    if: github.event_name == 'schedule'
+    name: Weekly pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      # Audits the declared pins without installing them.
+      - name: Audit requirements
+        run: |
+          python -m pip install pip-audit
+          pip-audit -r requirements.txt --no-deps --disable-pip

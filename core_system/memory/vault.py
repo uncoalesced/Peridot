@@ -18,19 +18,28 @@ Key features:
 """
 
 import json
-try:
-    import fitz
-except ImportError:
-    fitz = None
+import os
+import threading
+import time
 import shutil
 import gc
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import config as _config
 from core_system.audit import ghost
 from core_system.memory.embedder import embedder
 from core_system.memory.turbovec_index import IdMapIndex
 from config import INPUT_PATH, PROCESSED_PATH, STORAGE_PATH
+
+DEFAULT_CHUNK_WORDS = 150
+DEFAULT_CHUNK_OVERLAP = 30
+_TOKENS_PER_WORD = 1.7  # conservative for tables/numbers: 256 tokens -> 150 words
+
+
+def _max_distance() -> float:
+    return float(getattr(_config, "VAULT_MAX_DISTANCE", 1.1))
+
 
 class PersistentVault:
     """
@@ -41,6 +50,10 @@ class PersistentVault:
     - 4-bit quantization for 16x memory compression
     - safetensors serialization (no pickle/RCE risk)
     """
+
+    _lock = threading.RLock()  # guards ingest/search/delete/save across threads
+    _recovery_pending = False
+    reingest_needed = False
 
     def __init__(self, dim: int = 384, bit_width: int = 4):
         """
@@ -65,26 +78,96 @@ class PersistentVault:
 
         self._load_vault()
 
+    # ------------------------------------------------------------------ load
+    @staticmethod
+    def _quarantine(path: Path, stamp: str) -> None:
+        try:
+            if path.exists():
+                path.rename(path.with_name(f"{path.name}.corrupt-{stamp}"))
+        except OSError:
+            pass
+
+    def _chunk_params(self):
+        """(words, overlap) sized so a chunk fits the embedder's max_seq_length."""
+        msl = getattr(embedder, "max_seq_length", None)
+        if isinstance(msl, (int, float)) and msl > 0:
+            words = max(40, int(msl / _TOKENS_PER_WORD))
+            return words, max(1, words // 5)
+        return DEFAULT_CHUNK_WORDS, DEFAULT_CHUNK_OVERLAP
+
     def _load_vault(self) -> None:
-        """Load existing vault from disk if available."""
-        if self.index_dir.exists():
-            try:
-                # Load TurboVec index
-                self.index.load(str(self.index_dir))
-
-                # Load metadata
-                if self.meta_file.exists():
-                    with open(self.meta_file, "r", encoding="utf-8") as f:
-                        self.metadata = json.load(f)
-
-                ghost.info(f"VAULT | TurboVec Layer 2 Online. {self.index.size} sectors secured.")
-            except Exception as e:
-                ghost.error(f"VAULT | Corruption detected: {e}. Rebuilding index.")
-                self.index = IdMapIndex(dim=self.dimension, bit_width=self.bit_width)
-                self.metadata = {}
-        else:
+        """Load the vault; if index and metadata disagree, re-embed from the metadata text."""
+        if not (self.index_dir.exists() or self.meta_file.exists()):
             ghost.info("VAULT | TurboVec Layer 2 Initialised (Empty).")
+            return
 
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        metadata = None
+        if self.meta_file.exists():
+            try:
+                with open(self.meta_file, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                metadata = loaded if isinstance(loaded, dict) else None
+            except Exception as e:
+                ghost.error(f"VAULT | Metadata unreadable: {e}")
+            if metadata is None:  # keep the bad file aside instead of overwriting it
+                self._quarantine(self.meta_file, stamp)
+
+        consistent = False
+        try:
+            if self.index_dir.exists():
+                self.index.load(str(self.index_dir))
+            consistent = metadata is not None and set(self.index.list_ids()) == set(metadata)
+        except Exception as e:
+            ghost.error(f"VAULT | Index unreadable: {e}")
+
+        if consistent:
+            self.metadata = metadata
+            stale = any(
+                isinstance(m, dict) and m.get("chunk_words") != self._chunk_params()[0]
+                for m in metadata.values()
+            )
+            if stale:
+                self.reingest_needed = True
+                ghost.warning(
+                    "VAULT | Stored chunks use a different chunk size than this embedder wants. "
+                    "Re-ingest your documents (delete and re-add the PDFs) for best retrieval."
+                )
+            ghost.info(f"VAULT | TurboVec Layer 2 Online. {self.index.size} sectors secured.")
+            return
+
+        # Index and metadata disagree (torn write / corruption): keep the old index
+        # aside and rebuild it from the surviving metadata text instead of going empty.
+        self._quarantine(self.index_dir, stamp)
+        self.index = IdMapIndex(dim=self.dimension, bit_width=self.bit_width)
+        self.metadata = metadata or {}
+        ghost.error(f"VAULT | Index/metadata mismatch. Old index kept as *.corrupt-{stamp}; "
+                    f"re-embedding {len(self.metadata)} chunks from metadata.")
+        self._recovery_pending = bool(self.metadata)
+        self._recover()
+
+    def _recover(self) -> None:
+        """Re-embed the kept metadata text into a fresh index. Retried if the embedder is offline."""
+        if not self._recovery_pending:
+            return
+        try:
+            self.metadata = {
+                cid: m for cid, m in self.metadata.items()
+                if isinstance(m, dict) and m.get("text")
+            }
+            ids = list(self.metadata)
+            index = IdMapIndex(dim=self.dimension, bit_width=self.bit_width)
+            for i in range(0, len(ids), 64):
+                batch = ids[i:i + 64]
+                index.add_with_ids(embedder.embed_documents([self.metadata[c]["text"] for c in batch]), batch)
+            self.index = index
+            self._recovery_pending = False
+            self.save_vault()
+            ghost.info(f"VAULT | Recovered {len(ids)} chunks from metadata.")
+        except Exception as e:
+            ghost.error(f"VAULT | Recovery deferred (embedder unavailable?): {e}")
+
+    # ------------------------------------------------------------------- add
     def _chunk_ids_for_source(self, source: str, count: int) -> List[str]:
         existing_ids = set(self.index.list_ids()) if hasattr(self.index, "list_ids") else set()
         prefix = f"[SOURCE DOC: {source}]_chunk_"
@@ -97,7 +180,7 @@ class PersistentVault:
             chunk_number += 1
         return chunk_ids
 
-    def add_documents(self, documents: List[str], source: str) -> int:
+    def add_documents(self, documents: List[str], source: str, chunk_words: Optional[int] = None) -> int:
         prefix = f"[SOURCE DOC: {source}]\n"
         tagged_documents = [
             document if document.startswith(prefix) else f"{prefix}{document.strip()}"
@@ -107,92 +190,135 @@ class PersistentVault:
         if not tagged_documents:
             return 0
 
-        chunk_ids = self._chunk_ids_for_source(source, len(tagged_documents))
-        embeddings = embedder.embed_documents(tagged_documents)
-        self.index.add_with_ids(embeddings, chunk_ids)
+        with self._lock:
+            self._recover()
+            chunk_ids = self._chunk_ids_for_source(source, len(tagged_documents))
+            embeddings = embedder.embed_documents(tagged_documents)
+            self.index.add_with_ids(embeddings, chunk_ids)
+            self._last_added = chunk_ids
 
-        if not isinstance(self.metadata, dict):
-            self.metadata = {}
-        for chunk_id, tagged_document in zip(chunk_ids, tagged_documents):
-            self.metadata[chunk_id] = {
-                "source": source,
-                "text": tagged_document,
-            }
-        return len(chunk_ids)
+            if not isinstance(self.metadata, dict):
+                self.metadata = {}
+            for chunk_id, tagged_document in zip(chunk_ids, tagged_documents):
+                entry = {"source": source, "text": tagged_document}
+                if chunk_words:
+                    entry["chunk_words"] = chunk_words
+                self.metadata[chunk_id] = entry
+            return len(chunk_ids)
+
+    def _remove_ids(self, chunk_ids: List[str]) -> None:
+        for chunk_id in chunk_ids:
+            try:
+                self.index.delete_by_id(chunk_id)
+            except Exception:
+                pass
+            if isinstance(self.metadata, dict):
+                self.metadata.pop(chunk_id, None)
 
     def save_vault(self) -> None:
-        """Persist vault state to disk using safetensors format."""
-        try:
-            self.index.save(str(self.index_dir))
+        """Persist vault state. Index first, metadata last (each via .tmp + os.replace),
+        so a crash between them is detected on load (id sets differ) and repaired.
+        Raises on failure, so callers never report success for unsaved data."""
+        with self._lock:
+            try:
+                self.index.save(str(self.index_dir))
 
-            # Save metadata as UTF-8 JSON
-            with open(self.meta_file, "w", encoding="utf-8") as f:
-                json.dump(self.metadata, f, ensure_ascii=False, indent=2)
+                tmp = self.meta_file.with_name(self.meta_file.name + ".tmp")
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.metadata, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.meta_file)
 
-            ghost.info("VAULT | State committed to disk (safetensors format).")
-        except Exception as e:
-            ghost.error(f"VAULT | Save failed: {e}")
+                ghost.info("VAULT | State committed to disk (safetensors format).")
+            except Exception as e:
+                ghost.error(f"VAULT | Save failed: {e}")
+                raise
 
     def chunk_and_tag_text(self, text: str, filename: str,
-                            chunk_size: int = 400, overlap: int = 50) -> List[str]:
+                            chunk_size: Optional[int] = None, overlap: Optional[int] = None) -> List[str]:
         """
         Split text into overlapping chunks with source provenance tags.
 
         Args:
             text: Raw document text
             filename: Source filename for provenance tagging
-            chunk_size: Target words per chunk
+            chunk_size: Words per chunk (default: sized from the embedder's max_seq_length)
             overlap: Overlapping words between chunks
 
         Returns:
             List of tagged chunks with [SOURCE DOC: filename] prefix
         """
+        default_size, default_overlap = self._chunk_params()
+        chunk_size = chunk_size or default_size
+        overlap = default_overlap if overlap is None else overlap
+        step = max(1, chunk_size - overlap)
         words = text.split()
         chunks = []
-        for i in range(0, len(words), chunk_size - overlap):
+        for i in range(0, len(words), step):
             raw_chunk = " ".join(words[i:i + chunk_size])
             if raw_chunk.strip():
                 # Burn the source filename into the chunk for provenance
-                tagged_chunk = f"[SOURCE DOC: {filename}]\n{raw_chunk}"
-                chunks.append(tagged_chunk)
+                chunks.append(f"[SOURCE DOC: {filename}]\n{raw_chunk}")
         return chunks
+
+    def _park(self, pdf_path: Path, subdir: Optional[str] = None) -> None:
+        """Move a handled PDF out of input/. os.replace; timestamp suffix on a name collision."""
+        dest_dir = PROCESSED_PATH / subdir if subdir else PROCESSED_PATH
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / pdf_path.name
+        if dest.exists():
+            dest = dest_dir / f"{pdf_path.stem}-{time.strftime('%Y%m%d-%H%M%S')}{pdf_path.suffix}"
+        try:
+            os.replace(pdf_path, dest)
+        except OSError:
+            shutil.move(str(pdf_path), str(dest))  # cross-device
 
     def ingest_file(self, pdf_path: Path) -> int:
         """
-        Ingest a single PDF file into the vault.
-
-        Args:
-            pdf_path: Path to the PDF file
+        Ingest a single PDF file into the vault (replacing any earlier copy of it).
 
         Returns:
             Number of chunks ingested
         """
-        try:
-            with fitz.open(pdf_path) as doc:
-                # Layout preservation for accounting tables. join, not +=:
-                # repeated concatenation is quadratic in document length.
-                full_text = "".join(page.get_text("text", sort=True) + "\n" for page in doc)
+        with self._lock:
+            self._last_added = []
+            try:
+                from core_system import pdftext
+                # join, not +=: repeated concatenation is quadratic.
+                full_text = "".join(t + "\n" for t in pdftext.page_texts(pdf_path))
 
-            chunks = self.chunk_and_tag_text(full_text, pdf_path.name)
-            if not chunks:
+                words, overlap = self._chunk_params()
+                chunks = self.chunk_and_tag_text(full_text, pdf_path.name, words, overlap)
+                if not chunks:
+                    # Scanned/empty PDF: park it so it is not rescanned on every start.
+                    self._park(pdf_path, "no_text")
+                    ghost.warning(f"VAULT | {pdf_path.name} has no extractable text; moved to processed/no_text.")
+                    return 0
+
+                self.delete_by_source(pdf_path.name)  # re-ingest replaces, never duplicates
+                count = self.add_documents(chunks, source=pdf_path.name, chunk_words=words)
+                if count == 0:
+                    return 0
+
+                gc.collect()
+                try:
+                    self.save_vault()
+                except Exception:
+                    self._remove_ids(self._last_added)  # do not keep unsaved ids around
+                    raise
+
+                try:
+                    self._park(pdf_path)
+                except Exception as e:  # saved already; a re-run replaces the copy
+                    ghost.warning(f"VAULT | Ingested but could not move {pdf_path.name}: {e}")
+
+                ghost.info(f"VAULT | Ingested & Tagged: {pdf_path.name} ({count} chunks)")
+                return count
+
+            except Exception as e:
+                ghost.error(f"VAULT | Ingestion failed for {pdf_path.name}: {e}")
                 return 0
-
-            count = self.add_documents(chunks, source=pdf_path.name)
-            if count == 0:
-                return 0
-
-            gc.collect()
-
-            # Move processed file
-            PROCESSED_PATH.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(pdf_path), str(PROCESSED_PATH / pdf_path.name))
-
-            ghost.info(f"VAULT | Ingested & Tagged: {pdf_path.name} ({count} chunks)")
-            return count
-
-        except Exception as e:
-            ghost.error(f"VAULT | Ingestion failed for {pdf_path.name}: {e}")
-            return 0
 
     def ingest_directory(self) -> None:
         """Ingest all PDF files from the INPUT_PATH directory."""
@@ -205,13 +331,8 @@ class PersistentVault:
             return
 
         ghost.info(f"VAULT | Scanning {len(pdf_files)} documents for ingestion...")
-        new_chunks = 0
-
         for pdf_path in pdf_files:
-            new_chunks += self.ingest_file(pdf_path)
-
-        if new_chunks > 0:
-            self.save_vault()
+            self.ingest_file(pdf_path)  # saves per file
 
     def search(
         self,
@@ -222,83 +343,72 @@ class PersistentVault:
         """
         Search for semantically relevant chunks.
 
-        Args:
-            query_vector: Embedding vector from all-MiniLM-L6-v2
-            top_k: Number of results to return
+        Each hit farther than VAULT_MAX_DISTANCE (L2) is dropped individually.
 
         Returns:
-            List of relevant chunk texts, or None if no results found
+            List of relevant chunk texts, or None if nothing is close enough
         """
-        if self.index.size == 0:
-            return None
-
-        try:
-            distances, chunk_ids, scores = self.index.search(
-                query_vector,
-                k=top_k,
-                allowlist=allowlist,
-            )
-
-            if len(chunk_ids) == 0:
+        with self._lock:
+            self._recover()
+            if self.index.size == 0:
                 return None
 
-            if len(distances) > 0 and distances[0] > 1.85:
-                return None
+            try:
+                distances, chunk_ids, scores = self.index.search(
+                    query_vector,
+                    k=top_k,
+                    allowlist=allowlist,
+                )
 
-            results = []
-            if isinstance(self.metadata, dict):
-                for chunk_id in chunk_ids:
-                    metadata = self.metadata.get(str(chunk_id))
-                    if isinstance(metadata, dict):
-                        text = metadata.get("text")
-                    else:
-                        text = metadata
+                cutoff = _max_distance()
+                kept = [(cid, sc) for d, cid, sc in zip(distances, chunk_ids, scores) if d <= cutoff]
+                if not kept:
+                    return None
+
+                results = []
+                for chunk_id, _score in kept:
+                    metadata = self.metadata.get(str(chunk_id)) if isinstance(self.metadata, dict) else None
+                    text = metadata.get("text") if isinstance(metadata, dict) else metadata
                     if text:
                         results.append(text)
-            else:
-                for index, _ in enumerate(chunk_ids):
-                    if index < len(self.metadata):
-                        results.append(self.metadata[index])
 
-            ghost.info(f"VAULT | Retrieved {len(results)} chunks (best score: {scores[0]:.4f})")
-            return results if results else None
+                ghost.info(f"VAULT | Retrieved {len(results)} chunks (best score: {kept[0][1]:.4f})")
+                return results if results else None
 
-        except Exception as e:
-            ghost.error(f"VAULT | Search failed: {e}")
-            return None
+            except Exception as e:
+                ghost.error(f"VAULT | Search failed: {e}")
+                return None
 
     def delete_by_source(self, filename: str) -> int:
         """
         Delete all chunks from a specific source document.
 
-        Args:
-            filename: The source filename to delete
-
         Returns:
             Number of chunks deleted
         """
-        deleted = 0
-        available_ids = self.index.list_ids() if hasattr(self.index, "list_ids") else []
-        ids_to_delete = [
-            chunk_id
-            for chunk_id in available_ids
-            if f"[SOURCE DOC: {filename}]" in chunk_id
-        ]
+        with self._lock:
+            deleted = 0
+            available_ids = self.index.list_ids() if hasattr(self.index, "list_ids") else []
+            ids_to_delete = [
+                chunk_id
+                for chunk_id in available_ids
+                if f"[SOURCE DOC: {filename}]" in chunk_id
+            ]
 
-        for chunk_id in ids_to_delete:
-            if self.index.delete_by_id(chunk_id):
-                deleted += 1
+            for chunk_id in ids_to_delete:
+                if self.index.delete_by_id(chunk_id):
+                    deleted += 1
 
-        if deleted > 0:
-            if isinstance(self.metadata, dict):
-                for chunk_id in ids_to_delete:
-                    self.metadata.pop(chunk_id, None)
-            else:
-                self.metadata = [
-                    meta for meta in self.metadata
-                    if f"[SOURCE DOC: {filename}]" not in meta
-                ]
-            self.save_vault()
-            ghost.info(f"VAULT | Deleted {deleted} chunks from {filename}")
+            if deleted > 0:
+                if isinstance(self.metadata, dict):
+                    for chunk_id in ids_to_delete:
+                        self.metadata.pop(chunk_id, None)
+                else:
+                    self.metadata = [
+                        meta for meta in self.metadata
+                        if f"[SOURCE DOC: {filename}]" not in meta
+                    ]
+                self.save_vault()
+                ghost.info(f"VAULT | Deleted {deleted} chunks from {filename}")
 
-        return deleted
+            return deleted

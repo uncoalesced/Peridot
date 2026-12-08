@@ -36,9 +36,10 @@ FILE_TOOLS = [
     {"name": "list_dir", "description": "List the entries of a directory inside an allowed folder.",
      "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
                     "required": ["path"]}},
-    {"name": "write_file", "description": "Write a text file inside a writable allowed folder.",
+    {"name": "write_file", "description": "Write a text file inside a writable allowed folder. Overwriting an existing file needs overwrite=true and keeps a .bak copy.",
      "parameters": {"type": "object",
-                    "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                    "properties": {"path": {"type": "string"}, "content": {"type": "string"},
+                                   "overwrite": {"type": "boolean"}},
                     "required": ["path", "content"]}},
 ]
 
@@ -52,10 +53,11 @@ def _out(ok, result="", error=""):
     return {"ok": ok, "result": result, "error": error}
 
 
-def tool_catalog(include_files: bool = False) -> list:
+def tool_catalog(include_files: bool = False, offline: bool = False) -> list:
     """Tools the model is offered. web_search's tools are left out while web
     access is off in Settings: offering them only produced calls that dispatch
-    then refused."""
+    then refused. offline=True drops every plugin that has network access, so a
+    job that reads private files can never also send them out (/invoke)."""
     reg = registry.scan()
     catalog = []
     if reg.skills:
@@ -69,6 +71,8 @@ def tool_catalog(include_files: bool = False) -> list:
         })
     web_on = bool(settings.get("web.enabled"))
     for plugin in reg.plugins.values():
+        if offline and plugin.permissions["network"]:
+            continue
         if plugin.approved and (web_on or plugin.name != WEB_PLUGIN):
             catalog.extend(dict(t) for t in plugin.tools)
     if include_files:
@@ -88,7 +92,7 @@ def _folder_policy():
     return read, write
 
 
-def _dispatch(name, arguments, allow_files):
+def _dispatch(name, arguments, allow_files, offline=False):
     if not isinstance(arguments, dict):
         return _out(False, error="Tool arguments must be an object.")
 
@@ -112,6 +116,9 @@ def _dispatch(name, arguments, allow_files):
     plugin, _tool = found
     if not plugin.approved:
         return _out(False, error="Plugin not approved")
+    # Enforced here, not only via the caller's `allowed` list (tool_catalog(offline=True)).
+    if offline and plugin.permissions["network"]:
+        return _out(False, error="Network tools are disabled for this request (offline).")
 
     # web_search's network is additionally gated by the Settings toggle.
     if plugin.name == WEB_PLUGIN:
@@ -121,7 +128,7 @@ def _dispatch(name, arguments, allow_files):
         # requests skip the private-address guard, so only Settings may set it.
         arguments = {k: v for k, v in arguments.items() if k != "searxng_url"}
         searxng = settings.get("web.searxng_url").strip()
-        if name in ("web_search", "wire_search") and searxng:
+        if name == "web_search" and searxng:
             arguments["searxng_url"] = searxng
         if wire_runner.is_wire_available() and plugin.path.resolve() == (Path(wire_runner.BASE_DIR) / "extensions" / "plugins" / WEB_PLUGIN).resolve():
             r = wire_runner.dispatch_wire_tool(name, arguments)
@@ -133,15 +140,29 @@ def _dispatch(name, arguments, allow_files):
     return _out(r["ok"], r["result"], r["error"])
 
 
-def dispatch(name, arguments: dict, *, allow_files: bool = False) -> dict:
+_AUDIT_SHOWN = {"path", "url", "query", "name"}  # short identifiers; everything else is length-only
+
+
+def audit_args(arguments) -> dict:
+    """Loggable view of tool arguments: path/url/query truncated, other strings
+    (file content!) reduced to their byte length. Never includes content."""
+    if not isinstance(arguments, dict):
+        return {}
+    return {str(k)[:40]: (v[:120] if k in _AUDIT_SHOWN else f"<{len(v.encode('utf-8', 'replace'))} bytes>")
+            if isinstance(v, str) else (v if isinstance(v, (bool, int, float)) else type(v).__name__)
+            for k, v in arguments.items()}
+
+
+def dispatch(name, arguments: dict, *, allow_files: bool = False, offline: bool = False) -> dict:
     started = time.monotonic()
     try:
-        out = _dispatch(name, arguments, allow_files)
+        out = _dispatch(name, arguments, allow_files, offline)
     except Exception as e:
         out = _out(False, error=f"Tool {name!r} failed: {e}")
     if ghost is not None:
         try:
-            ghost.info(f"[TOOLS] dispatch {name} ok={out['ok']} {time.monotonic() - started:.2f}s")
+            ghost.info(f"[TOOLS] dispatch {name} args={audit_args(arguments)} "
+                       f"status={'ok' if out['ok'] else 'error'} {time.monotonic() - started:.2f}s")
         except Exception:
             pass
     return out
@@ -177,8 +198,28 @@ def render_tools_block(catalog: list) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _param_value(raw: str):
+_JSON_TYPES = {"integer", "number", "boolean", "array", "object"}
+
+
+def _param_types(tool_name: str):
+    """{param: declared JSON type} from the tool's schema; None if the tool is unknown."""
+    tool = next((t for t in FILE_TOOLS if t["name"] == tool_name), None)
+    if tool is None:
+        found = registry.find_tool(tool_name)
+        tool = found[1] if found else None
+    if tool is None:
+        return None
+    props = (tool.get("parameters") or {}).get("properties") or {}
+    return {k: (v or {}).get("type") for k, v in props.items()}
+
+
+def _param_value(raw: str, declared=None, known=True):
+    """json.loads only for params whose schema type is non-string, so write_file
+    content '{"a":1}' and web_search query "1984" stay strings. A tool with no
+    schema (unknown; dispatch refuses it anyway) keeps the legacy coercion."""
     value = raw.strip("\r\n")
+    if known and declared not in _JSON_TYPES:
+        return value
     try:
         return json.loads(value)
     except ValueError:
@@ -202,7 +243,9 @@ def _parse_xml_call(name: str, body: str):
     name = name.strip()
     if not name:
         return None
-    return name, {k.strip(): _param_value(v) for k, v in _PARAM_RE.findall(body)}
+    types = _param_types(name)
+    return name, {k.strip(): _param_value(v, (types or {}).get(k.strip()), types is not None)
+                  for k, v in _PARAM_RE.findall(body)}
 
 
 def parse_tool_calls(text: str) -> list:

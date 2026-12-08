@@ -2,7 +2,7 @@
 
 # PERIDOT KERNEL | SECURITY POLICY
 
-### Threat Model & Defense Architecture — v1.5.4-stable
+### Threat Model & Defense Architecture — v1.6.1b0
 
 *Defense-in-Depth. Local-First. Air-Gapped by Design.*
 
@@ -263,7 +263,7 @@ Responsible disclosure is expected.
 
 <div align="center">
 
-`PERIDOT SECURITY POLICY` · `v1.5.4`
+`PERIDOT SECURITY POLICY` · `v1.6.1b0`
 
 **Engineered by uncoalesced**
 

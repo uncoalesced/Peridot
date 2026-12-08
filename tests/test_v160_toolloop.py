@@ -177,10 +177,10 @@ def test_web_flag_runs_search_first_and_bypasses_cache(srv, dispatched, monkeypa
     class NoCache:
         added = []
 
-        def search(self, _q):
+        def search(self, _q, **_kw):
             raise AssertionError("cache lookup must be skipped on web turns")
 
-        def add(self, q, r):
+        def add(self, q, r, **_kw):
             self.added.append(q)
 
     srv.l1_cache = NoCache()
@@ -200,10 +200,10 @@ def test_cache_skipped_on_tool_turns_only(srv, dispatched):
         def __init__(self):
             self.added = []
 
-        def search(self, _q):
+        def search(self, _q, **_kw):
             return None
 
-        def add(self, q, r):
+        def add(self, q, r, **_kw):
             self.added.append(q)
 
     srv.l1_cache = Cache()

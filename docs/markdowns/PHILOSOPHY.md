@@ -127,7 +127,7 @@ The system assumes:
 Peridot ships with security defaults through:
 
 ```text
-config/constitution.json
+core_system/data/constitution.json
 ```
 
 These defaults exist to protect the host system.

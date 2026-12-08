@@ -16,7 +16,7 @@ handle(name, arguments, context), the same hook pattern as FILE_TOOL_HANDLERS.
 import base64
 
 from core_system.computer.actions import Screenshot, from_tool_call
-from core_system.computer.backend import ActionDenied, ComputerUnavailable, get_backend
+from core_system.computer.backend import ActionDenied, ComputerUnavailable, computer_enabled, get_backend
 from core_system.computer.policy import ComputerPolicy
 
 
@@ -87,6 +87,8 @@ def _settings_policy():
 
 def computer_tool_catalog(policy=None, backend=None) -> list:
     """Tool definitions offered to the model: [] unless enabled AND a backend works."""
+    if not computer_enabled():
+        return []
     policy = policy or ComputerPolicy.from_settings()
     backend = backend or get_backend()
     if not (policy.enabled and backend.available):
@@ -96,6 +98,9 @@ def computer_tool_catalog(policy=None, backend=None) -> list:
 
 def handle(name, arguments, context=None, *, policy=None, backend=None) -> dict:
     """Parse, policy-check and perform one computer tool call. Never raises."""
+    if not computer_enabled():
+        _log("COMPUTER_DENIED", f"{name}: computer use not enabled", "WARNING")
+        return _out(False, error="computer use not enabled")
     try:
         action = from_tool_call(name, arguments)
     except ValueError as e:

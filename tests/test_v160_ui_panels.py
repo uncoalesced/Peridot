@@ -143,7 +143,7 @@ def test_stream_consumer_tool_events_and_web_flag(monkeypatch):
     out = _bare_core()._send_to_server("q", session_id="s1", on_delta=deltas.append,
                                        on_tool=lambda *a: tools.append(a), web=True,
                                        on_notice=notices.append)
-    assert out == "FINAL" and notices == ["web off"]
+    assert out == (True, "FINAL") and notices == ["web off"]
     assert sent["url"] == core.STREAM_URL
     assert sent["payload"] == {"query": "q", "session_id": "s1", "web": True}
     assert tools == [("web_search", "start", None), ("web_search", "ok", None),
@@ -158,7 +158,7 @@ def test_stream_consumer_throttles_visible_body(monkeypatch):
     monkeypatch.setattr(core, "stream_visible_body", lambda raw: calls.append(1) or real(raw))
     monkeypatch.setattr(core.requests, "post", lambda *a, **k: _FakeStream(
         [{"delta": "x"}] * 500 + [{"done": True, "response": "ok"}]))
-    assert _bare_core()._send_to_server("q", on_delta=lambda v: None) == "ok"
+    assert _bare_core()._send_to_server("q", on_delta=lambda v: None) == (True, "ok")
     assert 1 <= len(calls) < 50  # not once per token
 
 
@@ -184,7 +184,7 @@ def test_non_stream_ask_passes_web_and_notice(monkeypatch):
 
     monkeypatch.setattr(core.requests, "post", lambda url, json=None, **kw: (
         sent.update(url=url, payload=json), Resp())[1])
-    assert _bare_core()._send_to_server("q", web=True, on_notice=notices.append) == "R"
+    assert _bare_core()._send_to_server("q", web=True, on_notice=notices.append) == (True, "R")
     assert sent["url"] == core.AI_SERVER_URL and sent["payload"]["web"] is True
     assert notices == ["Web search is disabled."]
     Resp.body = {"response": "R"}  # no notice field: callback not called
@@ -200,7 +200,7 @@ def test_respond_to_input_threads_web_and_on_tool(monkeypatch):
     def fake_send(query, session_id=None, on_delta=None, on_tool=None, web=False, on_notice=None,
                   on_final=None):
         seen.update(query=query, on_tool=on_tool, web=web, on_notice=on_notice)
-        return "[KERNEL_RESPONSE]\nok"
+        return True, "[KERNEL_RESPONSE]\nok"
 
     ledger = SimpleNamespace(add_message=lambda *a: None, get_session=lambda sid: {"title": "x"})
     c.current_session_id, c.chat_ledger, c.logger = "s", ledger, core.logger
@@ -209,6 +209,63 @@ def test_respond_to_input_threads_web_and_on_tool(monkeypatch):
     assert c.respond_to_input("hello", on_delta=lambda v: None, on_tool=tool_cb, web=True,
                               on_notice=notice_cb)
     assert seen == {"query": "hello", "on_tool": tool_cb, "web": True, "on_notice": notice_cb}
+
+
+def test_commands_need_a_leading_slash(monkeypatch):
+    """Prose starting with a command word goes to the model; only /word runs a command."""
+    c = _bare_core()
+    ran = []
+    c.command_router = SimpleNamespace(command_registry={"exit": None, "help": None},
+                                       route=lambda name, args="": ran.append((name, args)) or "ran")
+    sent = []
+    monkeypatch.setattr(c, "_ask_ai_with_memory", lambda text, **kw: sent.append(text) or "model")
+    c.logger = core.logger
+    assert c.respond_to_input("exit strategy for my startup?") == "model"
+    assert c.respond_to_input("help me debug this") == "model"
+    assert ran == [] and sent == ["exit strategy for my startup?", "help me debug this"]
+    assert c.respond_to_input("/help") == "ran"
+    assert c.respond_to_input("/EXIT now") == "ran"
+    assert ran == [("help", ""), ("exit", "now")]
+
+
+def test_deleting_the_active_session_starts_a_fresh_one():
+    c = _bare_core()
+    c.logger = core.logger
+    c.current_session_id = "old"
+    c.chat_ledger = SimpleNamespace(delete_session=lambda sid: True,
+                                    list_sessions=lambda limit=1: [],
+                                    create_session=lambda title: "new")
+    assert c.delete_session("old")
+    assert c.current_session_id == "new"
+
+
+def test_answer_is_stored_in_the_session_it_was_asked_in(monkeypatch):
+    c = _bare_core()
+    c.logger = core.logger
+    c.current_session_id = "A"
+    stored = []
+    c.chat_ledger = SimpleNamespace(add_message=lambda sid, role, text: stored.append((sid, role)),
+                                    get_session=lambda sid: {"title": "x"})
+
+    def send_while_user_switches(query, session_id=None, **kw):
+        c.current_session_id = "B"  # user clicked another session mid-stream
+        return True, "[KERNEL_RESPONSE]\nanswer"
+
+    monkeypatch.setattr(c, "_send_to_server", send_while_user_switches)
+    c._ask_ai_with_memory("q")
+    assert stored == [("A", "user"), ("A", "assistant")]
+
+
+def test_shutdown_closes_the_window_on_the_tk_thread(monkeypatch):
+    """exit used to sys.exit on the worker thread: SystemExit was swallowed and the UI hung."""
+    c = _bare_core()
+    calls = []
+    c.ui = SimpleNamespace(display_system_message=lambda m: None, _on_closing=object(),
+                           ui_call=lambda fn, *a: calls.append((fn, a)))
+    c.research = None
+    monkeypatch.setattr(core.requests, "post", lambda *a, **k: None)
+    c.shutdown()  # must not raise SystemExit
+    assert calls == [(c.ui._on_closing, (True,))]  # force: engine is already down
 
 
 def test_settings_helpers_never_raise(monkeypatch):
@@ -355,3 +412,126 @@ def test_tool_chips_sit_above_the_stream(live_ui):
     assert "[tool] web_search ... ok" in text and "Final answer" in text and "Rewritten" not in text
     app._add_tool_chip("late", "start")  # after finish: ignored
     assert "late" not in chat.get("1.0", "end")
+
+
+# --- A16: session / chat data safety ------------------------------------------------
+
+def _method(name):
+    return getattr(ui.PeridotUI, name)
+
+
+def _fake_ui(**kw):
+    base = dict(is_processing=False, _current_session_menu_index=0, root=None,
+                display_mapping=[{"session_id": "s1", "title": "My plan"}],
+                core=SimpleNamespace(current_session_id="s2", deleted=[]),
+                msgs=[], cleared=[])
+    base.update(kw)
+    me = SimpleNamespace(**base)
+    me.core.delete_session = me.core.deleted.append
+    me._refresh_session_list = lambda: None
+    me.clear_chat = lambda: me.cleared.append(1)
+    me.display_system_message = me.msgs.append
+    me._busy_refusal = lambda action: ui.PeridotUI._busy_refusal(me, action)
+    return me
+
+
+def test_delete_session_asks_naming_the_session(monkeypatch):
+    asked = []
+    monkeypatch.setattr(ui.messagebox, "askyesno", lambda title, msg, **k: asked.append(msg) or False)
+    me = _fake_ui()
+    _method("_delete_session")(me)
+    assert 'My plan' in asked[0] and me.core.deleted == []  # declined -> nothing deleted
+    monkeypatch.setattr(ui.messagebox, "askyesno", lambda *a, **k: True)
+    me._current_session_menu_index = 0
+    _method("_delete_session")(me)
+    assert me.core.deleted == ["s1"]
+
+
+def test_session_actions_refused_while_processing(monkeypatch):
+    shown = []
+    monkeypatch.setattr(ui.messagebox, "showinfo", lambda *a, **k: shown.append(a))
+    monkeypatch.setattr(ui.messagebox, "askyesno", lambda *a, **k: pytest.fail("must not ask"))
+    me = _fake_ui(is_processing=True)
+    me.core.create_new_session = lambda: pytest.fail("created during reply")
+    me.core.switch_session = lambda sid: pytest.fail("switched during reply")
+    me.session_listbox = SimpleNamespace(curselection=lambda: (0,))
+    _method("_new_session")(me)
+    _method("_delete_session")(me)
+    _method("_on_session_select")(me, None)
+    assert len(shown) == 3 and me.core.deleted == []
+
+
+def test_on_closing_confirms_when_work_would_be_lost(monkeypatch):
+    exits, cancels, asks = [], [], []
+    monkeypatch.setattr(ui.os, "_exit", exits.append)
+    monkeypatch.setattr(ui.core_api, "post_cancel", lambda: cancels.append(1))
+    monkeypatch.setattr(ui.messagebox, "askyesno", lambda *a, **k: asks.append(1) or False)
+
+    def mk(processing=False, queued=0, text=""):
+        return SimpleNamespace(is_processing=processing, _queue=[0] * queued, root=SimpleNamespace(destroy=lambda: None),
+                               entry=SimpleNamespace(get=lambda *a: text))
+
+    _method("_on_closing")(mk(text="draft"))          # declined: stays open
+    assert asks and not exits
+    _method("_on_closing")(mk(queued=2))
+    assert not exits
+    monkeypatch.setattr(ui.messagebox, "askyesno", lambda *a, **k: True)
+    _method("_on_closing")(mk(processing=True))       # confirmed: cancel the reply, then exit
+    assert cancels == [1] and exits == [0]
+    asks.clear(); exits.clear()
+    monkeypatch.setattr(ui.messagebox, "askyesno", lambda *a, **k: asks.append(1) or True)
+    _method("_on_closing")(mk())                      # nothing to lose: no prompt
+    assert not asks and exits == [0]
+    asks.clear(); exits.clear(); cancels.clear()
+    _method("_on_closing")(mk(processing=True), True)  # /exit: no prompt, no cancel to a dead server
+    assert not asks and not cancels and exits == [0]
+
+
+def test_chat_state_is_restored_even_if_body_raises():
+    states = []
+    me = SimpleNamespace(chat=SimpleNamespace(config=lambda state: states.append(state)))
+    with pytest.raises(RuntimeError):
+        with ui.PeridotUI._chat_writable(me):
+            raise RuntimeError("boom")
+    assert states == [ui.tk.NORMAL, ui.tk.DISABLED]
+
+
+def test_no_bare_normal_disabled_pairs_left():
+    assert UI_SRC.count("self.chat.config(state=tk.NORMAL)") == 1  # only inside _chat_writable
+
+
+def test_finish_starts_next_queued_even_if_render_fails():
+    started = []
+    me = SimpleNamespace(is_processing=True, _set_send_mode=lambda on: None, _stream_state=None,
+                         _start_next_queued=lambda: started.append(1))
+
+    def boom(*a, **k):
+        raise RuntimeError("render")
+
+    me._parse_and_write_ai = boom
+    with pytest.raises(RuntimeError):
+        ui.PeridotUI._finish(me, "text")
+    assert started == [1] and me.is_processing is False
+
+
+def test_vault_listing_and_ingest_do_not_use_cwd_relative_input():
+    assert 'Path("input")' not in UI_SRC
+    fn = _functions("_update_vault_directory")[0]
+    assert "INPUT_PATH" in ast.unparse(fn)
+
+
+def test_ingest_never_overwrites_existing_file(tmp_path, monkeypatch):
+    inbox = tmp_path / "input"
+    inbox.mkdir()
+    (inbox / "a.pdf").write_bytes(b"old")
+    src = tmp_path / "elsewhere"
+    src.mkdir()
+    (src / "a.pdf").write_bytes(b"new")
+    monkeypatch.setattr(ui, "INPUT_PATH", inbox)
+    msgs = []
+    me = SimpleNamespace(display_system_message=msgs.append,
+                         core=SimpleNamespace(ingest_via_server=lambda: None))
+    ui.PeridotUI._ingest_pdfs(me, [str(src / "a.pdf")])
+    assert (inbox / "a.pdf").read_bytes() == b"old"
+    copies = [p for p in inbox.iterdir() if p.name != "a.pdf"]
+    assert len(copies) == 1 and copies[0].read_bytes() == b"new" and copies[0].name.startswith("a_")

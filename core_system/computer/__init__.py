@@ -28,11 +28,12 @@ imaging libraries at import time. Backends load their platform code lazily.
 """
 
 from core_system.computer.actions import Action, from_tool_call
-from core_system.computer.backend import ActionDenied, ComputerBackend, ComputerUnavailable, get_backend
+from core_system.computer.backend import (
+    ActionDenied, ComputerBackend, ComputerDisabled, ComputerUnavailable, get_backend)
 from core_system.computer.policy import ComputerPolicy
 from core_system.computer.tools import computer_tool_catalog, handle
 
 __all__ = [
-    "Action", "ActionDenied", "ComputerBackend", "ComputerPolicy", "ComputerUnavailable",
+    "Action", "ActionDenied", "ComputerBackend", "ComputerDisabled", "ComputerPolicy", "ComputerUnavailable",
     "computer_tool_catalog", "from_tool_call", "get_backend", "handle",
 ]

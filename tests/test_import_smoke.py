@@ -48,7 +48,7 @@ SKIP_DIRS = {
 # Keep this list SHORT and justified -- it is the escape hatch that lets the
 # rest of the check be strict.
 EXPECTED_UNIMPORTABLE = {
-    # Binds a live GPU (pynvml init + sys.exit on NVMLError), asserts the
+    # Binds the GPU via NVML when present, asserts the
     # offline lock, opens SQLite, and loads the embedding model at import.
     # Exercised instead by tests/test_agent3_rag_mtbf.py against stubs.
     "server": "boots the kernel: NVML, SQLite and the embedder at import time",

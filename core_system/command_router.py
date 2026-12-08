@@ -8,11 +8,10 @@
 
 import logging
 import requests
-from config import SERVER_HOST, SERVER_PORT, API_KEY
+from config import API_KEY, server_url
 
 logger = logging.getLogger("Peridot-Router")
 
-BASE_URL = f"http://{SERVER_HOST}:{SERVER_PORT}"
 HEADERS = {"Authorization": f"Bearer {API_KEY}"}
 
 class CommandRouter:
@@ -38,22 +37,23 @@ class CommandRouter:
                 logger.error(f"Command Execution Failed: {e}")
                 return f"[ERROR] Command '{command_name}' failed: {e}"
 
-        return f"[SYSTEM] Unknown command: '{command_name}'. Type 'help' for options."
+        return f"[SYSTEM] Unknown command: '{command_name}'. Type '/help' for options."
 
     def help_command(self, args):
         return (
-            "AVAILABLE COMMANDS:\n"
+            "AVAILABLE COMMANDS (start with /):\n"
             "-------------------\n"
-            "help        - Show this menu\n"
-            "clear       - Clear the screen (stored history is kept)\n"
-            "status      - Show system vitals\n"
-            "ingest      - Scan and vectorize new PDFs in the input folder\n"
-            "vault [Q]   - Search local PDFs for query [Q]\n"
-            "research    - Medical Research Controls\n"
+            "/help        - Show this menu\n"
+            "/clear       - Clear the screen (stored history is kept)\n"
+            "/status      - Show system vitals\n"
+            "/ingest      - Scan and vectorize new PDFs in the input folder\n"
+            "/vault [Q]   - Search local PDFs for query [Q]\n"
+            "/research    - Medical Research Controls\n"
             "  > enable  : Turn on auto-contribution (VRAM State Machine)\n"
             "  > disable : Turn off contribution\n"
             "  > status  : Check current Folding state\n"
-            "exit        - Shutdown Peridot"
+            "/skills, /plugins, /<skill> - Extensions\n"
+            "/exit        - Shutdown Peridot"
         )
 
     def clear_command(self, args):
@@ -89,23 +89,19 @@ class CommandRouter:
     def vault_command(self, args):
         """Triggers the Layer 2 PDF Vault search explicitly."""
         if not args:
-            return "[SYSTEM] Please specify what you want to research in the vault (e.g., 'vault Tell me about the Riddler')."
+            return "[SYSTEM] Please specify what you want to research in the vault (e.g., '/vault Tell me about the Riddler')."
 
         if self.core.ui:
             self.core.ui.display_system_message(f">> Initiating Layer 2 Vault Extraction for: '{args}'")
 
-        # PersistentVault.search takes an embedding, not text -- this passed the
-        # raw query string, so the command raised on every invocation and
-        # route()'s catch-all reported it as a generic command failure. Embed
-        # first, exactly as server.py's /ask path does.
+        # The vault (and the embedder) live in the server process; the UI must
+        # not build its own copy. The server embeds and searches.
         try:
-            from core_system.memory.embedder import embedder
-            query_vector = embedder.embed_query(args)
+            chunks = self.core.vault_search(args)
         except Exception as e:
-            logger.error(f"Vault search embedding failed: {e}")
+            logger.error(f"Vault search failed: {e}")
             return "[ERROR] Semantic memory is offline; vault search is unavailable."
 
-        chunks = self.core.vault.search(query_vector)
         # search() returns a list of chunk texts; interpolating the list itself
         # would put a Python repr in the prompt.
         vault_context = "\n---\n".join(chunks) if chunks else None
@@ -137,11 +133,13 @@ class CommandRouter:
 
         research_status = "UNKNOWN"
         try:
-            r = requests.get(f"{BASE_URL}/research/status", headers=HEADERS, timeout=5)
+            r = requests.get(server_url("/research/status"), headers=HEADERS, timeout=5)
             if r.status_code == 200:
                 data = r.json()
                 if data.get("vault_sectors") is not None:
                     vault_status = f"ONLINE ({data['vault_sectors']} sectors)"
+                    if data.get("vault_reingest_needed"):
+                        vault_status += ", RE-INGEST NEEDED: run /ingest"
                 if data.get("enabled"):
                     research_status = "FOLDING" if data.get("active") else "IDLE MONITORING"
                 else:
@@ -151,12 +149,13 @@ class CommandRouter:
         except requests.exceptions.RequestException:
             research_status = "SERVER DISCONNECTED"
 
+        brain = "LINKED" if self.core.server_healthy() else "OFFLINE"  # a real /health check
         return (
             f"SYSTEM STATUS:\n"
             f"  > Audio:    [{ears_status}]\n"
             f"  > L2 Vault: [{vault_status}]\n"
             f"  > VRAM MGR: [{research_status}]\n"
-            f"  > Brain:    [LINKED]"
+            f"  > Brain:    [{brain}]"
         )
 
     def research_command(self, args):
@@ -167,17 +166,17 @@ class CommandRouter:
 
         try:
             if cmd == "enable":
-                r = requests.post(f"{BASE_URL}/research/enable", headers=HEADERS, timeout=5)
+                r = requests.post(server_url("/research/enable"), headers=HEADERS, timeout=5)
                 r.raise_for_status()
                 return "Medical Research Module [ENABLED]. VRAM State Machine is armed."
 
             elif cmd == "disable":
-                r = requests.post(f"{BASE_URL}/research/disable", headers=HEADERS, timeout=5)
+                r = requests.post(server_url("/research/disable"), headers=HEADERS, timeout=5)
                 r.raise_for_status()
                 return "Medical Research Module [DISABLED]. VRAM is now locked to Inference."
 
             elif cmd == "status":
-                r = requests.get(f"{BASE_URL}/research/status", headers=HEADERS, timeout=5)
+                r = requests.get(server_url("/research/status"), headers=HEADERS, timeout=5)
                 r.raise_for_status()
                 data = r.json()
                 

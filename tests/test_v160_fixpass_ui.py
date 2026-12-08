@@ -152,6 +152,26 @@ def test_model_swap_boot_crash_and_timeout():
     assert status == "failed" and "5s" in why
 
 
+def test_model_swap_failure_kills_spawned_child_and_restores_model():
+    for eng, kw in ((_Engine(exit_code=1), {}), (_Engine(boot_s=999), {"load_timeout": 3})):
+        killed, restored = [], []
+        status = _swap(eng, kill=killed.append, restore=restored.append, previous="old.gguf", **kw)[0][0]
+        assert status == "failed" and restored == ["old.gguf"]
+        # a boot crash has already exited but the stub's tree may linger: still killed
+        assert len(killed) == 1
+
+
+def test_model_swap_success_neither_kills_nor_restores():
+    killed, restored = [], []
+    assert _swap(_Engine(), kill=killed.append, restore=restored.append, previous="old")[0][0] == "ok"
+    assert killed == [] and restored == []
+
+
+def test_model_swap_default_timeout_is_600s():
+    import inspect
+    assert inspect.signature(ui.run_model_swap).parameters["load_timeout"].default == 600
+
+
 def test_tail_lines(tmp_path):
     log = tmp_path / "server.log"
     log.write_text("".join(f"line {i}\n" for i in range(30)))
@@ -192,7 +212,7 @@ def _ledger_core(add_message):
 def test_core_skips_ledger_write_when_not_storable(monkeypatch):
     rows = []
     c = _ledger_core(lambda *a: rows.append(a))
-    monkeypatch.setattr(c, "_send_to_server", lambda **kw: "[KERNEL_RESPONSE]\nI cannot.")
+    monkeypatch.setattr(c, "_send_to_server", lambda **kw: (True, "[KERNEL_RESPONSE]\nI cannot."))
     monkeypatch.setattr(core, "is_storable_answer", lambda text: False)
     c._ask_ai_with_memory("hi")
     assert [r[1] for r in rows] == ["user"]
@@ -212,7 +232,7 @@ def test_core_passes_reasoning_when_ledger_accepts_it(monkeypatch):
 
     def fake_send(on_final=None, **kw):
         on_final({"reasoning": "thought", "cancelled": False})
-        return "[KERNEL_RESPONSE]\nanswer"
+        return True, "[KERNEL_RESPONSE]\nanswer"
 
     monkeypatch.setattr(c, "_send_to_server", fake_send)
     monkeypatch.setattr(core, "is_storable_answer", None)
@@ -232,7 +252,7 @@ def test_send_to_server_reports_reasoning_and_cancelled(monkeypatch):
     monkeypatch.setattr(core.requests, "post", lambda *a, **k: Resp())
     finals = []
     c = core.PeridotCore.__new__(core.PeridotCore)
-    assert c._send_to_server("q", on_final=finals.append) == "partial"
+    assert c._send_to_server("q", on_final=finals.append) == (True, "partial")
     assert finals == [{"reasoning": "hmm", "cancelled": True}]
 
 

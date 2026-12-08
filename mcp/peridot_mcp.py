@@ -23,7 +23,16 @@ import urllib.request
 from pathlib import Path
 
 SERVER_NAME = "peridot-sovereign-invocation"
-SERVER_VERSION = "1.6.0"
+
+
+def _server_version() -> str:
+    # mcp/ is repo-only (not in the wheel): read the single version source directly.
+    import tomllib
+    with open(Path(__file__).resolve().parent.parent / "pyproject.toml", "rb") as f:
+        return tomllib.load(f)["project"]["version"]
+
+
+SERVER_VERSION = _server_version()
 SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 LATEST_VERSION = SUPPORTED_VERSIONS[0]
 
@@ -211,8 +220,15 @@ class PeridotClient:
         return False
 
     def invoke(self, payload: dict, timeout: float = INVOKE_TIMEOUT_S) -> dict:
+        return self._post("/invoke", payload, timeout)
+
+    def release(self, token: str, timeout: float = 30) -> dict:
+        """Collect a review-mode result; call only after the user approved it."""
+        return self._post("/invoke/release", {"token": token}, timeout)
+
+    def _post(self, path: str, payload: dict, timeout: float) -> dict:
         req = urllib.request.Request(
-            self.base_url + "/invoke",
+            self.base_url + path,
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json",
                      "Authorization": f"Bearer {self.api_key}"},
@@ -240,18 +256,26 @@ class PeridotClient:
 
 # --------------------------------------------------------------------------- approval
 
+_APPROVAL_LOCK = threading.Lock()
+
+
 def run_approval(summary: str, task: str, timeout_s: int = APPROVAL_TIMEOUT_S):
-    """Show the Tk approval dialog in a subprocess. Returns (decision, text)."""
+    """Show the Tk approval dialog in a subprocess. Returns (decision, text).
+
+    One dialog at a time: tool calls run on their own threads, and stacked
+    windows invite approving the wrong one.
+    """
     kwargs: dict = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
-        proc = subprocess.run(
-            [python_exe(), str(HERE / "approve.py")],
-            input=json.dumps({"summary": summary, "task": task, "timeout_s": timeout_s}),
-            capture_output=True, text=True, encoding="utf-8",
-            timeout=timeout_s + 30, **kwargs,
-        )
+        with _APPROVAL_LOCK:
+            proc = subprocess.run(
+                [python_exe(), str(HERE / "approve.py")],
+                input=json.dumps({"summary": summary, "task": task, "timeout_s": timeout_s}),
+                capture_output=True, text=True, encoding="utf-8",
+                timeout=timeout_s + 30, **kwargs,
+            )
         lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
         result = json.loads(lines[-1]) if lines else {}
     except Exception as exc:  # crash, timeout, bad output -> deny
@@ -303,14 +327,20 @@ def call_peridot_invoke(args: dict, client=None, approver=None) -> dict:
 
     if mode == "status_only" or data.get("action_only"):
         return _text_result(DONE_TEXT)
-    answer = str(data.get("answer") or "")
     if mode == "full":
-        return _text_result(answer)
-    summary = str(data.get("summary") or answer)
-    decision, text = (approver or run_approval)(summary, task, APPROVAL_TIMEOUT_S)
-    if decision == "approve":
-        return _text_result(text)
-    return _text_result(DECLINED_TEXT)
+        # The server omits the raw answer unless the user enabled invoke.allow_full.
+        return _text_result(str(data.get("answer") or data.get("summary") or ""))
+    token = data.get("token")
+    if data.get("status") != "pending_review" or not isinstance(token, str) or not token:
+        return _text_result("Peridot returned an unexpected review response.", True)
+    decision, text = (approver or run_approval)(str(data.get("summary") or ""), task, APPROVAL_TIMEOUT_S)
+    if decision != "approve":
+        return _text_result(DECLINED_TEXT)
+    try:
+        client.release(token)  # one-time: the server hands nothing over before approval
+    except InvokeError as exc:
+        return _text_result("Peridot could not release the approved result: " + str(exc)[:200], True)
+    return _text_result(text)
 
 
 # --------------------------------------------------------------------------- JSON-RPC

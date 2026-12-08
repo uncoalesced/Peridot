@@ -29,18 +29,6 @@
       }
     },
     {
-      "name": "wire_research",
-      "description": "Synthesize a cited intelligence brief on a topic across Hacker News, Reddit, GitHub, YouTube, and the web over the last N days.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "topic": {"type": "string", "description": "Topic or comparison (e.g. 'local llms' or 'Bun vs Deno')."},
-          "days": {"type": "integer", "minimum": 1, "maximum": 90, "default": 14, "description": "Days to look back (default 14)."}
-        },
-        "required": ["topic"]
-      }
-    },
-    {
       "name": "wire_cite",
       "description": "Verify citations and links in text: checks for dead links, missing quotes, or unsourced claims.",
       "parameters": {

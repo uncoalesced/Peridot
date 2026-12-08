@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------
 
 """
-Build config/model_catalog.json from LLMFit's model database.
+Build core_system/data/model_catalog.json from LLMFit's model database.
 
 Source: mirror/llmfit/llmfit-core/data/hf_models.json
         (LLMFit, https://github.com/AlexsJones/llmfit, MIT, (c) 2026 Alex Jones)
@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "mirror" / "llmfit" / "llmfit-core" / "data" / "hf_models.json"
-DST = ROOT / "config" / "model_catalog.json"
+DST = ROOT / "core_system" / "data" / "model_catalog.json"
 
 TEXT_PIPELINES = {"text-generation", "unknown", "image-text-to-text", "any-to-any"}
 

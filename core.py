@@ -18,7 +18,7 @@ from core_system.enhancedlogger import logger
 from core_system.command_router import CommandRouter
 from core_system.research import MedicalResearchModule
 from core_system.security import MAX_INPUT_CHARS, sanitize_input, load_constitution
-from config import AI_SERVER_URL, SHUTDOWN_URL, API_KEY, SERVER_HOST, SERVER_PORT
+from config import AI_SERVER_URL, SHUTDOWN_URL, API_KEY, server_url
 
 from core_system.memory.chat_ledger import get_chat_ledger
 from core_system.prompting.constitution import parse_kernel_response, stream_visible_body
@@ -29,10 +29,13 @@ except ImportError:
     is_storable_answer = None
 
 ACTIVE_API_KEY = API_KEY
-INGEST_URL = f"http://{SERVER_HOST}:{SERVER_PORT}/ingest"
-STREAM_URL = f"http://{SERVER_HOST}:{SERVER_PORT}/ask/stream"
-SETTINGS_URL = f"http://{SERVER_HOST}:{SERVER_PORT}/settings"
-CANCEL_URL = f"http://{SERVER_HOST}:{SERVER_PORT}/ask/cancel"
+INGEST_URL = server_url("/ingest")
+STREAM_URL = server_url("/ask/stream")
+SETTINGS_URL = server_url("/settings")
+CANCEL_URL = server_url("/ask/cancel")
+VAULT_SEARCH_URL = server_url("/vault/search")
+HEALTH_URL = server_url("/health")
+STATUS_URL = server_url("/research/status")
 
 # stream_visible_body() rescans the whole accumulated reply, so calling it per
 # token is O(n^2) over a reply. The UI pumps at ~30 Hz, so recomputing more
@@ -119,24 +122,32 @@ class PeridotCore:
         self.research = MedicalResearchModule(core=self)
         self.command_router = CommandRouter(core=self)
         
-        # [v2.0] Layer 2 Persistent PDF Vault -- owned by the server process.
-        # Loaded here lazily, only for the `vault <query>` command (see the
-        # `vault` property): building it pulls torch + sentence-transformers
-        # into the UI process at startup for nothing else.
-        self._vault = None
-
         # Phase 4: Chat Ledger for persistent multi-session memory
         self.chat_ledger = get_chat_ledger()
         self._ensure_active_session()
         
         self.logger.info("Kernel logic initialised.", source="CORE")
 
-    @property
-    def vault(self):
-        if self._vault is None:
-            from core_system.memory.vault import PersistentVault
-            self._vault = PersistentVault()
-        return self._vault
+    def vault_search(self, query: str) -> list:
+        """Search the vault in the server process (it owns the index); raises on failure."""
+        r = requests.post(VAULT_SEARCH_URL, json={"query": query}, timeout=60,
+                          headers={"Authorization": f"Bearer {ACTIVE_API_KEY}"})
+        r.raise_for_status()
+        return r.json().get("chunks", [])
+
+    def server_healthy(self) -> bool:
+        """True only when /health answers 200 (engine loaded), not merely when the port is open."""
+        try:
+            return requests.get(HEALTH_URL, timeout=3).status_code == 200
+        except requests.exceptions.RequestException:
+            return False
+
+    def vault_reingest_needed(self) -> bool:
+        try:
+            r = requests.get(STATUS_URL, timeout=5, headers={"Authorization": f"Bearer {ACTIVE_API_KEY}"})
+            return r.status_code == 200 and bool(r.json().get("vault_reingest_needed"))
+        except (requests.exceptions.RequestException, ValueError):
+            return False
 
     def ingest_via_server(self) -> int:
         """Run ingestion in the server process, which owns the searched index.
@@ -183,6 +194,7 @@ class PeridotCore:
     def delete_session(self, session_id: str) -> bool:
         result = self.chat_ledger.delete_session(session_id)
         if result and session_id == self.current_session_id:
+            self.current_session_id = None  # else the next message writes to the deleted id
             self._ensure_active_session()
         return result
 
@@ -206,6 +218,8 @@ class PeridotCore:
             self.ui.display_system_message(">> VRAM State Machine: [ACTIVE]")
             self.ui.display_system_message(">> Server-Side Routing: [ONLINE]")
             self.ui.display_system_message(">> Diagnostics: [OK]")
+            if self.vault_reingest_needed():
+                self.ui.display_system_message(">> Vault: [RE-INGEST NEEDED] - indexing settings changed; run /ingest.")
             self.ui.display_system_message("System Online. Waiting for input.")
 
     def _mount_subsystems(self):
@@ -241,20 +255,14 @@ class PeridotCore:
 
         clean_text = clean_text.strip()
         
-        if clean_text.lower() == "/ingest":
-            self.logger.info("Manual ingestion sequence triggered.", source="CORE")
-            try:
-                sectors = self.ingest_via_server()
-                return f"Vault ingestion sequence completed ({sectors} sectors). Check terminals for chunk metrics."
-            except Exception as e:
-                return f"[SYSTEM FAULT] Ingestion failed: {e}"
-
+        # Commands need a leading "/": prose that starts with "help", "status",
+        # "exit"... is a message for the model ("exit strategy?" used to shut down).
         parts = clean_text.split(maxsplit=1)
         cmd = parts[0].lower()
         args = parts[1] if len(parts) > 1 else ""
 
-        if cmd in self.command_router.command_registry:
-            return self.command_router.route(cmd, args) if args else self.command_router.route(cmd)
+        if cmd.startswith("/") and cmd[1:] in self.command_router.command_registry:
+            return self.command_router.route(cmd[1:], args) if args else self.command_router.route(cmd[1:])
 
         # /skills, /plugins, /<skill>: the extensions dir is on this machine,
         # so these resolve here; unknown /x falls through unchanged.
@@ -282,8 +290,10 @@ class PeridotCore:
         message (e.g. why a web search did not run). on_final(meta): the
         reply's {"reasoning", "cancelled"}."""
         self._ensure_active_session()
+        # Pinned for the whole turn: the user may switch sessions while it streams.
+        sid = self.current_session_id
 
-        self.chat_ledger.add_message(self.current_session_id, "user", user_text)
+        self.chat_ledger.add_message(sid, "user", user_text)
         self._autotitle_session(user_text)
 
         meta = {}
@@ -296,12 +306,12 @@ class PeridotCore:
         # The server rebuilds history itself from the ledger by session_id (in
         # the model's own chat format); a client-side transcript used to be
         # built and sent here as "prompt" and was never read.
-        response = self._send_to_server(
-            query=prompt or user_text, session_id=self.current_session_id, on_delta=on_delta,
+        ok, response = self._send_to_server(
+            query=prompt or user_text, session_id=sid, on_delta=on_delta,
             on_tool=on_tool, web=web, on_notice=on_notice, on_final=record_final,
         )
-        
-        if "[SYSTEM ERROR]" not in response and "[HTTP ERROR]" not in response:
+
+        if ok:  # error replies ([SECURITY BLOCK], HTTP 4xx/5xx, ...) are never stored
             # Persist ONLY the answer body, never the [ANALYSIS] scaffolding or
             # a <think> fragment. Stored turns are replayed verbatim as
             # assistant turns on the next request, so a stored empty or
@@ -311,7 +321,7 @@ class PeridotCore:
             _analysis, body = parse_kernel_response(response)
             storable = is_storable_answer is None or is_storable_answer(body)
             if body and "[KERNEL FAULT]" not in body and storable:
-                self._store_answer(body, meta.get("reasoning", ""))
+                self._store_answer(body, meta.get("reasoning", ""), sid)
             else:
                 self.logger.warning(
                     "Empty or unstorable kernel body; turn not persisted to ledger.", source="CORE"
@@ -319,17 +329,18 @@ class PeridotCore:
 
         return response
 
-    def _store_answer(self, body, reasoning=""):
+    def _store_answer(self, body, reasoning="", sid=None):
         """Ledger write; the reasoning goes along only if this ledger accepts it."""
+        sid = sid or self.current_session_id
         add = self.chat_ledger.add_message
         try:
             takes_reasoning = "reasoning" in inspect.signature(add).parameters
         except (TypeError, ValueError):
             takes_reasoning = False
         if reasoning and takes_reasoning:
-            add(self.current_session_id, "assistant", body, reasoning=reasoning)
+            add(sid, "assistant", body, reasoning=reasoning)
         else:
-            add(self.current_session_id, "assistant", body)
+            add(sid, "assistant", body)
 
     def _autotitle_session(self, user_text):
         """Name a session after its first real prompt instead of 'New Session'."""
@@ -341,7 +352,7 @@ class PeridotCore:
             self.chat_ledger.update_session_title(self.current_session_id, title)
 
     def _ask_ai_isolated(self, prompt):
-        return self._send_to_server(query=prompt)
+        return self._send_to_server(query=prompt)[1]
 
     def _send_to_server(self, query, session_id=None, on_delta=None, on_tool=None, web=False,
                         on_notice=None, on_final=None):
@@ -351,7 +362,8 @@ class PeridotCore:
         (reasoning and [ANALYSIS] scaffolding hidden), at most once per
         STREAM_EMIT_S. on_tool(name, status, error) is called for each tool
         event ("start", then "ok"/"error"). Either way the return value is
-        the final formatted response, same as /ask's. A "notice" on the final
+        the final formatted response, same as /ask's, as (ok, text): ok is False
+        for any error reply, which callers must not store. A "notice" on the final
         reply goes to on_notice(text), never into the answer text; the
         reply's "reasoning" and "cancelled" fields go to on_final(meta).
         """
@@ -373,7 +385,7 @@ class PeridotCore:
                 data = r.json()
                 _notify(on_notice, data.get("notice"))
                 _final(on_final, data)
-                return data.get("response", "No response from brain.")
+                return True, data.get("response", "No response from brain.")
 
             r = requests.post(STREAM_URL, json=payload, headers=headers, timeout=900, stream=True)
             r.raise_for_status()
@@ -383,7 +395,10 @@ class PeridotCore:
             for line in r.iter_lines(decode_unicode=True):
                 if not line:
                     continue
-                event = json.loads(line)
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # a garbled line must not kill the whole reply
                 if "delta" in event:
                     raw += event["delta"]
                     dirty = True
@@ -401,17 +416,17 @@ class PeridotCore:
                     _notify(on_notice, event.get("notice"))
                     status = event.get("status", 200)
                     if status >= 400:
-                        return f"[HTTP ERROR] {status}: {event.get('error') or event.get('response', '')}"
+                        return False, f"[HTTP ERROR] {status}: {event.get('error') or event.get('response', '')}"
                     _final(on_final, event)
-                    return event.get("response", "No response from brain.")
-            return "[SYSTEM ERROR] Stream ended without a final response."
+                    return True, event.get("response", "No response from brain.")
+            return False, "[SYSTEM ERROR] Stream ended without a final response."
 
         except requests.exceptions.HTTPError as e:
             if r.status_code == 403:
-                return "[SECURITY BLOCK] API Key rejected. Handshake failed. Ensure ACTIVE_API_KEY matches server."
-            return f"[HTTP ERROR] {e}"
+                return False, "[SECURITY BLOCK] API Key rejected. Handshake failed. Ensure ACTIVE_API_KEY matches server."
+            return False, f"[HTTP ERROR] {e}"
         except requests.exceptions.RequestException as e:
-            return f"[SYSTEM ERROR] Link to Neural Engine severed: {e}"
+            return False, f"[SYSTEM ERROR] Link to Neural Engine severed: {e}"
 
     def shutdown(self):
         self.running = False
@@ -430,4 +445,9 @@ class PeridotCore:
         except Exception:
             pass
 
-        sys.exit(0)
+        # Runs on a UI worker thread, where sys.exit only raises SystemExit and
+        # leaves the window stuck on STOP: close the window on the Tk thread.
+        if self.ui:
+            self.ui.ui_call(self.ui._on_closing, True)
+        else:
+            sys.exit(0)

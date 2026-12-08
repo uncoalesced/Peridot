@@ -14,9 +14,9 @@
 </div>
 
 
-### `SOVEREIGN LOCAL AI KERNEL — v1.6.0 STABLE`
+### `SOVEREIGN LOCAL AI KERNEL — v1.6.1b0`
 
-### `PERIDOT SOVEREIGN KERNEL v1.6.0 [AGENTIC]`
+### `PERIDOT SOVEREIGN KERNEL v1.6.1b0 [AGENTIC]`
 
 [![STATUS](https://img.shields.io/badge/STATUS-STABLE-00ff19?style=for-the-badge&labelColor=0a0a0a)](https://github.com/uncoalesced/Peridot/releases)
 [![PLATFORM](https://img.shields.io/badge/PLATFORM-WINDOWS_%7C_LINUX-0078D4?style=for-the-badge&labelColor=0a0a0a)](docs/markdowns/COMMUNITY_INSTALL.md)
@@ -1000,6 +1000,8 @@ Linux operators: see [`COMMUNITY_INSTALL.md`](docs/markdowns/COMMUNITY_INSTALL.m
 
 ## Setup
 
+> `mcp/` (the invocation MCP server and its approval helper) is repo-only: it is not packaged in the wheel, so use it from a source checkout.
+
 ### 1. Clone Repository
 
 ```bash
@@ -1157,7 +1159,7 @@ That means:
 - no unremovable execution boundaries
 - no ethical guardrails that cannot be modified by the operator
 
-The `config/constitution.json` system ships with sensible defaults.
+The `core_system/data/constitution.json` system ships with sensible defaults.
 
 You can:
 - make them stricter

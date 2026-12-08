@@ -8,8 +8,8 @@
 """
 Trusted runner for one untrusted plugin tool call.
 
-Launched by core_system/extensions/sandbox.py as `python -I sandbox_child.py
-<json payload>`. It imports nothing from Peridot: -I keeps the cwd off
+Launched by core_system/extensions/sandbox.py as `python -I sandbox_child.py`
+with the JSON payload on stdin. It imports nothing from Peridot: -I keeps the cwd off
 sys.path, and the plugin must never see kernel modules pre-imported.
 
 Order matters: resource limits (needs ctypes) -> audit-hook policy -> plugin.
@@ -26,6 +26,7 @@ import math
 import os
 import sys
 import sysconfig
+import tempfile
 
 MAX_RESULT_CHARS = 20000
 
@@ -171,6 +172,9 @@ def _install_policy(plugin_dir: str, policy: dict, denials: list) -> None:
         elif event in _NET_EVENTS:
             if not network:
                 deny(event, "network disabled")
+        elif event == "import":
+            if str(args[0]).split(".")[0] in ("ctypes", "_ctypes"):
+                deny(event, f"import {args[0]}")
         elif event in _DENY_EXACT or event.startswith(_DENY_PREFIX):
             deny(event, "not permitted")
         elif event in _WRITE_EVENTS or event in _LIST_EVENTS:
@@ -184,7 +188,7 @@ def _install_policy(plugin_dir: str, policy: dict, denials: list) -> None:
 
 def main() -> None:
     out = sys.stdout
-    payload = json.loads(sys.argv[1])
+    payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     plugin_dir = payload["plugin_dir"]
     policy = payload.get("policy") or {}
     mem_mb = int(policy.get("mem_mb") or 512)
@@ -201,6 +205,12 @@ def main() -> None:
 
     # c. Policy hook before any plugin code is touched.
     sys.dont_write_bytecode = True
+    # Planted __pycache__ .pyc is never read: bytecode lookups go to a random, non-existent prefix.
+    sys.pycache_prefix = os.path.join(tempfile.gettempdir(), "peridot_pyc_" + os.urandom(8).hex())
+    policy = dict(policy, read_paths=[*(policy.get("read_paths") or []), sys.pycache_prefix])
+    # ctypes is only needed for limit setup above; drop it so the plugin cannot reuse it.
+    for name in [m for m in sys.modules if m.split(".")[0] in ("ctypes", "_ctypes")]:
+        del sys.modules[name]
     denials: list = []
     _install_policy(plugin_dir, policy, denials)
 

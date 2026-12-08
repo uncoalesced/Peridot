@@ -9,6 +9,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from tkinter import font as tkfont
+import contextlib
 import threading
 import queue
 import time
@@ -25,7 +26,7 @@ from collections import deque
 from pathlib import Path
 
 import core as core_api  # module-level settings helpers; self.core is the instance
-from config import (SERVER_HOST, SERVER_PORT, API_KEY, MODEL_PATH, TOTAL_VRAM_GB,
+from config import (server_url, API_KEY, MODEL_PATH, TOTAL_VRAM_GB,
                     BASE_DIR, INPUT_PATH, MODEL_DIR, LOG_PATH, STORAGE_PATH)
 from core_system import settings as local_settings
 from core_system.extensions import registry
@@ -205,7 +206,7 @@ def mcp_setup_command(base_dir, python):
     script = Path(base_dir) / "mcp" / "peridot_mcp.py"
     return f'claude mcp add peridot -- "{python}" "{script}"'
 
-SERVER_URL = f"http://{SERVER_HOST}:{SERVER_PORT}"
+SERVER_URL = server_url()
 HEADERS = {"Authorization": f"Bearer {API_KEY}"}
 
 
@@ -286,21 +287,34 @@ def tail_lines(path, n=10):
 
 
 def run_model_swap(name, post, spawn, health, sleep, on_status=lambda s: None,
-                   stop_timeout=15, load_timeout=240):
+                   stop_timeout=15, load_timeout=600, kill=None, restore=None, previous=None):
     """Persist name as the active model, restart the engine on it, wait for it.
 
     post(path, body) -> dict, {"error": ...} on failure. health() -> None when
     nothing answers, else (status_code, json dict). spawn() -> a Popen-like
     with poll(). Returns ("ok", loaded model) | ("rejected", why) | ("failed", why).
+
+    The server only reads the model from .env at boot (real env vars win over .env, so
+    spawn_server passes the model in the env), so /settings must save it before spawn. On any failure
+    after that, kill(proc) stops the spawned tree and restore(previous) puts the
+    old model back, so the next launch is not stuck on a model that never loaded.
     """
     result = post("/settings", {"model.active": name})
     if "error" in result:
         return "rejected", str(result["error"])
     post("/shutdown", None)  # the engine exits; a dropped connection is expected
+
+    def fail(why, proc=None):
+        if proc is not None and kill:
+            kill(proc)
+        if restore and previous:
+            restore(previous)
+        return "failed", why
+
     waited = 0
     while health() is not None:
         if waited >= stop_timeout:
-            return "failed", f"the old engine still answered /health after {stop_timeout}s"
+            return fail(f"the old engine still answered /health after {stop_timeout}s")
         sleep(1)
         waited += 1
     proc = spawn()
@@ -309,11 +323,11 @@ def run_model_swap(name, post, spawn, health, sleep, on_status=lambda s: None,
         on_status(f"Loading {name}… {waited}s")
         code = proc.poll()
         if code is not None:
-            return "failed", f"the engine exited during boot (code {code})"
+            return fail(f"the engine exited during boot (code {code})", proc)
         h = health()
         if h is not None and h[0] == 200:
             return "ok", h[1].get("model") or name
-    return "failed", f"the engine did not come up within {load_timeout}s"
+    return fail(f"the engine did not come up within {load_timeout}s", proc)
 
 
 def _engine_post(path, body=None):
@@ -350,10 +364,25 @@ def spawn_server(model):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     LOG_PATH.mkdir(parents=True, exist_ok=True)
     with open(LOG_PATH / "server.log", "a") as log:  # the child keeps its own handle
-        proc = subprocess.Popen([sys.executable, "server.py"], cwd=str(BASE_DIR), stdout=log,
-                                stderr=subprocess.STDOUT, env=env, creationflags=flags)
+        proc = subprocess.Popen([sys.executable, str(Path(BASE_DIR) / "server.py")], cwd=str(BASE_DIR),
+                                stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=flags)
     SERVER_PID_FILE.write_text(str(proc.pid))
     return proc
+
+
+def _kill_spawned(proc):
+    """Failed swap: stop the engine we just spawned and forget its pid."""
+    from launcher import kill_proc_tree
+    kill_proc_tree(proc.pid)
+    try:
+        SERVER_PID_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _restore_model(previous):
+    import config
+    config.set_env_key(config.ENV_PATH, "ACTIVE_MODEL_NAME", previous)
 
 # --- ASCII LOGO ---
 ASCII_LOGO = """
@@ -1042,9 +1071,12 @@ class PeridotUI:
 
         def task():
             try:
+                # the model the running engine actually serves (MODEL_PATH is stale after a prior swap)
+                previous = (_health_probe() or (0, {}))[1].get("model") or MODEL_PATH.name
                 status, detail = run_model_swap(
                     name, post=_engine_post, spawn=lambda: spawn_server(name), health=_health_probe,
-                    sleep=time.sleep, on_status=lambda s: self.ui_call(self._set_status, s))
+                    sleep=time.sleep, on_status=lambda s: self.ui_call(self._set_status, s),
+                    kill=_kill_spawned, restore=_restore_model, previous=previous)
             except Exception as e:
                 status, detail = "failed", str(e)
             tail = tail_lines(LOG_PATH / "server.log") if status == "failed" else ""
@@ -1402,6 +1434,9 @@ class PeridotUI:
             dst = Path(INPUT_PATH) / name
             try:
                 if Path(path).resolve() != dst.resolve():
+                    if dst.exists():  # never overwrite a different file that has the same name
+                        dst = dst.with_name(f"{dst.stem}_{time.strftime('%Y%m%d-%H%M%S')}{dst.suffix}")
+                        name = dst.name
                     shutil.copy2(path, dst)
                 copied.append(name)
             except OSError as e:
@@ -1726,8 +1761,8 @@ class PeridotUI:
     def _update_vault_directory(self):
         self.vault_list.delete(0, tk.END)
         
-        vault_dir = Path("input") / "processed"
-        fallback_dir = Path("input")
+        fallback_dir = Path(INPUT_PATH)  # not cwd-relative: the UI may start anywhere
+        vault_dir = fallback_dir / "processed"
 
         if vault_dir.exists():
             files = sorted(f.name for f in vault_dir.iterdir() if f.is_file())
@@ -1760,8 +1795,19 @@ class PeridotUI:
             self.btn_toggle_sessions.config(text="[<] CLOSE SESSIONS")
             self.session_drawer_open = True
 
+    def _busy_refusal(self, action):
+        """True (after telling the user) while a reply streams: switching sessions
+        would write the reply into the wrong chat."""
+        if not self.is_processing:
+            return False
+        messagebox.showinfo("Session", f"Wait for the current reply to finish (or STOP it) before you {action}.",
+                            parent=self.root)
+        return True
+
     def _new_session(self):
         """Create a new chat session and refresh the sidebar."""
+        if self._busy_refusal("start a new session"):
+            return
         try:
             self.core.create_new_session()
             self._refresh_session_list()
@@ -1774,10 +1820,17 @@ class PeridotUI:
         """Delete the right-clicked session."""
         if self._current_session_menu_index is None:
             return
+        if self._busy_refusal("delete a session"):
+            self._current_session_menu_index = None
+            return
         try:
             session = self.display_mapping[self._current_session_menu_index]
             if not session: return
             sid = session["session_id"]
+            title = session.get("title") or "Untitled"
+            if not messagebox.askyesno("Delete session", f"Delete \"{title}\"?\n\nThis cannot be undone.",
+                                       parent=self.root):
+                return
             if self.core.current_session_id == sid:
                 self.clear_chat()
             self.core.delete_session(sid)
@@ -1871,6 +1924,9 @@ class PeridotUI:
                 return
             session_id = session["session_id"]
             if session_id == self.core.current_session_id:
+                return
+            if self._busy_refusal("switch sessions"):
+                self._refresh_session_list()  # put the highlight back on the live session
                 return
             self.core.switch_session(session_id)
             full_history = self.core.get_session_history(session_id, full=True)
@@ -2179,6 +2235,15 @@ class PeridotUI:
     def _at_bottom(self):
         return self.chat.yview()[1] >= 0.999
 
+    @contextlib.contextmanager
+    def _chat_writable(self):
+        """Chat is read-only except inside this block; DISABLED is restored even if the body raises."""
+        self.chat.config(state=tk.NORMAL)
+        try:
+            yield
+        finally:
+            self.chat.config(state=tk.DISABLED)
+
     def _flush_stream(self, pending):
         text, pending["text"] = pending["text"], None
         if text is None or not self.is_processing:
@@ -2194,20 +2259,19 @@ class PeridotUI:
             mode, chunk = "replace", ""
 
         follow = self._at_bottom()
-        self.chat.config(state=tk.NORMAL)
-        if mode == "append":
-            # Append-only: redrawing the whole reply per flush was O(n^2).
-            self.chat.insert(tk.END, chunk, "ai")
-        else:
-            # "end-1c", not END: when the region is empty Tk would otherwise
-            # delete the newline *before* the mark (the user line's, or a
-            # tool chip's), gluing the reply onto the previous line.
-            self.chat.delete("stream_start", "end-1c")
-            if text:
-                self.chat.insert(tk.END, "\n" + text, "ai")
+        with self._chat_writable():
+            if mode == "append":
+                # Append-only: redrawing the whole reply per flush was O(n^2).
+                self.chat.insert(tk.END, chunk, "ai")
             else:
-                self.chat.insert(tk.END, "\n>> reasoning...", "system")
-        self.chat.config(state=tk.DISABLED)
+                # "end-1c", not END: when the region is empty Tk would otherwise
+                # delete the newline *before* the mark (the user line's, or a
+                # tool chip's), gluing the reply onto the previous line.
+                self.chat.delete("stream_start", "end-1c")
+                if text:
+                    self.chat.insert(tk.END, "\n" + text, "ai")
+                else:
+                    self.chat.insert(tk.END, "\n>> reasoning...", "system")
         pending["shown"] = text or None
         pending["placeholder"] = not text
         if follow:
@@ -2225,20 +2289,19 @@ class PeridotUI:
             return
         chips = state.setdefault("chips", {})  # tool name -> mark at its line end
         follow = self._at_bottom()
-        self.chat.config(state=tk.NORMAL)
-        if status == "start" or name not in chips:
-            line = f"  [tool] {name} ...\n"
-            mark = f"tool_chip_{state.setdefault('chip_seq', 0)}"
-            state["chip_seq"] += 1
-            self.chat.insert("stream_start", line, "tool")
-            self.chat.mark_set(mark, f"stream_start + {len(line) - 1} chars")
-            self.chat.mark_set("stream_start", f"stream_start + {len(line)} chars")
-            chips[name] = mark
-        if status != "start":
-            mark = chips.pop(name)
-            self.chat.insert(mark, " ok" if status == "ok" else f" error: {error or 'failed'}", "tool")
-            self.chat.mark_unset(mark)
-        self.chat.config(state=tk.DISABLED)
+        with self._chat_writable():
+            if status == "start" or name not in chips:
+                line = f"  [tool] {name} ...\n"
+                mark = f"tool_chip_{state.setdefault('chip_seq', 0)}"
+                state["chip_seq"] += 1
+                self.chat.insert("stream_start", line, "tool")
+                self.chat.mark_set(mark, f"stream_start + {len(line) - 1} chars")
+                self.chat.mark_set("stream_start", f"stream_start + {len(line)} chars")
+                chips[name] = mark
+            if status != "start":
+                mark = chips.pop(name)
+                self.chat.insert(mark, " ok" if status == "ok" else f" error: {error or 'failed'}", "tool")
+                self.chat.mark_unset(mark)
         if follow:
             self.chat.see(tk.END)
 
@@ -2246,22 +2309,23 @@ class PeridotUI:
     def _finish(self, r):
         """End of every reply (answer, STOP, or error): render it, then send the next queued."""
         self.is_processing = False
-        self._set_send_mode(False)
-        state = getattr(self, "_stream_state", None)
-        if state and state["streamed"]:
-            # Drop the live preview; the full render below replaces it. Only
-            # when a stream actually drew, so command output (ingest, status)
-            # written during processing is never wiped.
-            self.chat.config(state=tk.NORMAL)
-            self.chat.delete("stream_start", "end-1c")  # see _flush_stream
-            self.chat.config(state=tk.DISABLED)
-        state = state or {}
-        self._parse_and_write_ai(r, reasoning=state.get("reasoning", ""),
-                                 cancelled=state.get("cancelled", False))
-        if state.get("notice"):
-            # Written now, not via ui_call: it must land before the next queued prompt.
-            self.write(f"\n>> {state['notice']}\n", "system")
-        self._start_next_queued()
+        try:
+            self._set_send_mode(False)
+            state = getattr(self, "_stream_state", None)
+            if state and state["streamed"]:
+                # Drop the live preview; the full render below replaces it. Only
+                # when a stream actually drew, so command output (ingest, status)
+                # written during processing is never wiped.
+                with self._chat_writable():
+                    self.chat.delete("stream_start", "end-1c")  # see _flush_stream
+            state = state or {}
+            self._parse_and_write_ai(r, reasoning=state.get("reasoning", ""),
+                                     cancelled=state.get("cancelled", False))
+            if state.get("notice"):
+                # Written now, not via ui_call: it must land before the next queued prompt.
+                self.write(f"\n>> {state['notice']}\n", "system")
+        finally:
+            self._start_next_queued()  # a render error must not strand the queue
 
     def _copy_to_clipboard(self, text):
         self.root.clipboard_clear()
@@ -2296,75 +2360,74 @@ class PeridotUI:
 
     def _parse_and_write_ai(self, text, reasoning="", cancelled=False):
         follow = self._at_bottom()
-        self.chat.config(state=tk.NORMAL)
+        with self._chat_writable():
         
-        # Dual-Phase Data Extraction Protocol
-        analysis_text = ""
-        main_text = text
+            # Dual-Phase Data Extraction Protocol
+            analysis_text = ""
+            main_text = text
 
-        if "[ANALYSIS]" in main_text:
-            parts = main_text.split("[KERNEL_RESPONSE]")
-            if len(parts) > 1:
-                analysis_text = parts[0].replace("[ANALYSIS]", "").strip()
-                main_text = parts[1].strip()
+            if "[ANALYSIS]" in main_text:
+                parts = main_text.split("[KERNEL_RESPONSE]")
+                if len(parts) > 1:
+                    analysis_text = parts[0].replace("[ANALYSIS]", "").strip()
+                    main_text = parts[1].strip()
+                else:
+                    analysis_text = parts[0].replace("[ANALYSIS]", "").strip()
+                    main_text = ""
             else:
-                analysis_text = parts[0].replace("[ANALYSIS]", "").strip()
-                main_text = ""
-        else:
-            main_text = main_text.replace("[KERNEL_RESPONSE]", "").strip()
+                main_text = main_text.replace("[KERNEL_RESPONSE]", "").strip()
 
-        # Never render a blank turn. A response that parses to nothing used to
-        # leave the chat pane silently unchanged, which read as "the app did
-        # not respond" and hid the real fault completely.
-        # (A STOPped reply may legitimately have no text yet.)
-        if not main_text.strip() and not cancelled:
-            main_text = ("[KERNEL FAULT] Empty response body. "
-                         "See RAW_OUTPUT in logs/ghost_audit.log.")
+            # Never render a blank turn. A response that parses to nothing used to
+            # leave the chat pane silently unchanged, which read as "the app did
+            # not respond" and hid the real fault completely.
+            # (A STOPped reply may legitimately have no text yet.)
+            if not main_text.strip() and not cancelled:
+                main_text = ("[KERNEL FAULT] Empty response body. "
+                             "See RAW_OUTPUT in logs/ghost_audit.log.")
 
-        # Collapsed dropdowns: a thinking model's reasoning (server field), and
-        # the [ANALYSIS] block that non-thinking models write inline.
-        if reasoning and reasoning.strip():
-            self._insert_toggle("reasoning", reasoning.strip())
-        if analysis_text:
-            self._insert_toggle("trace_cognition", analysis_text)
+            # Collapsed dropdowns: a thinking model's reasoning (server field), and
+            # the [ANALYSIS] block that non-thinking models write inline.
+            if reasoning and reasoning.strip():
+                self._insert_toggle("reasoning", reasoning.strip())
+            if analysis_text:
+                self._insert_toggle("trace_cognition", analysis_text)
 
-        # Core Text Rendering and Code Block Mapping
-        blocks = main_text.split("```")
+            # Core Text Rendering and Code Block Mapping
+            blocks = main_text.split("```")
         
-        for i, block in enumerate(blocks):
-            if i % 2 == 0:
-                if block:
-                    self.chat.insert(tk.END, block, "ai")
-            else:
-                lines = block.split('\n', 1)
-                lang = lines[0].strip() if len(lines) > 1 else ""
-                code_content = lines[1] if len(lines) > 1 else block
-                code_content = code_content.strip()
+            for i, block in enumerate(blocks):
+                if i % 2 == 0:
+                    if block:
+                        self.chat.insert(tk.END, block, "ai")
+                else:
+                    lines = block.split('\n', 1)
+                    lang = lines[0].strip() if len(lines) > 1 else ""
+                    code_content = lines[1] if len(lines) > 1 else block
+                    code_content = code_content.strip()
                 
-                if code_content:
-                    self.chat.insert(tk.END, "\n")
+                    if code_content:
+                        self.chat.insert(tk.END, "\n")
                     
-                    h_frame = tk.Frame(self.chat, bg=SURFACE_2, padx=PAD, pady=2)
-                    tk.Label(
-                        h_frame, text=lang.upper() if lang else "CODE",
-                        bg=SURFACE_2, fg=MUTED, font=FONT_SMALL_MONO
-                    ).pack(side=tk.LEFT)
+                        h_frame = tk.Frame(self.chat, bg=SURFACE_2, padx=PAD, pady=2)
+                        tk.Label(
+                            h_frame, text=lang.upper() if lang else "CODE",
+                            bg=SURFACE_2, fg=MUTED, font=FONT_SMALL_MONO
+                        ).pack(side=tk.LEFT)
 
-                    btn = tk.Button(
-                        h_frame, text="[COPY]", bg=SURFACE_2, fg=MUTED, font=FONT_SMALL_MONO,
-                        command=lambda c=code_content: self._copy_to_clipboard(c)
-                    )
-                    btn.pack(side=tk.RIGHT)
+                        btn = tk.Button(
+                            h_frame, text="[COPY]", bg=SURFACE_2, fg=MUTED, font=FONT_SMALL_MONO,
+                            command=lambda c=code_content: self._copy_to_clipboard(c)
+                        )
+                        btn.pack(side=tk.RIGHT)
                     
-                    self.chat.window_create(tk.END, window=h_frame)
-                    self.chat.insert(tk.END, "\n")
-                    self.chat.insert(tk.END, code_content + "\n", "code_block")
-                    self.chat.insert(tk.END, "\n")
+                        self.chat.window_create(tk.END, window=h_frame)
+                        self.chat.insert(tk.END, "\n")
+                        self.chat.insert(tk.END, code_content + "\n", "code_block")
+                        self.chat.insert(tk.END, "\n")
 
-        if cancelled:
-            self.chat.insert(tk.END, " (stopped)", "stopped")
-        self.chat.insert(tk.END, "\n", "ai")
-        self.chat.config(state=tk.DISABLED)
+            if cancelled:
+                self.chat.insert(tk.END, " (stopped)", "stopped")
+            self.chat.insert(tk.END, "\n", "ai")
         if follow:
             self.chat.see(tk.END)
 
@@ -2372,17 +2435,15 @@ class PeridotUI:
         # Only follow the output if the reader is already at the bottom;
         # never yank them back down while they are reading scrollback.
         follow = self._at_bottom()
-        self.chat.config(state=tk.NORMAL)
-        self.chat.insert(tk.END, t, tag)
-        self.chat.config(state=tk.DISABLED)
+        with self._chat_writable():
+            self.chat.insert(tk.END, t, tag)
         if follow:
             self.chat.see(tk.END)
 
     def clear_chat(self):
         """Empty the chat pane. Tk thread only; workers use ui_call(ui.clear_chat)."""
-        self.chat.config(state=tk.NORMAL)
-        self.chat.delete("1.0", tk.END)
-        self.chat.config(state=tk.DISABLED)
+        with self._chat_writable():
+            self.chat.delete("1.0", tk.END)
 
     def display_system_message(self, m):
         """Thread-safe: callable from any thread."""
@@ -2528,6 +2589,21 @@ class PeridotUI:
         threading.Thread(target=self.core.start, daemon=True).start()
         self.root.mainloop()
 
-    def _on_closing(self):
+    def _on_closing(self, force=False):
+        streaming = self.is_processing
+        queued = len(self._queue) > 0
+        try:
+            typed = bool(self.entry.get("1.0", "end-1c").strip())
+        except tk.TclError:
+            typed = False
+        # force: /exit already shut the engine down, so there is nothing to confirm or cancel
+        if not force and (streaming or queued or typed):
+            why = ", ".join(w for w, on in (("a reply is still streaming", streaming),
+                                            ("queued messages will be lost", queued),
+                                            ("your unsent text will be lost", typed)) if on)
+            if not messagebox.askyesno("Quit Peridot", f"Quit anyway? ({why})", parent=self.root):
+                return
+        if streaming and not force:
+            core_api.post_cancel()  # os._exit below would leave the engine generating
         self.root.destroy()
         os._exit(0)

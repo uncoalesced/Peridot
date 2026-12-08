@@ -7,11 +7,26 @@
 
 """Screen/input backend interface. Only NullBackend exists in v1.6.0."""
 
+import os
 from abc import ABC, abstractmethod
 
 
 class ComputerUnavailable(RuntimeError):
     """No working backend on this machine / in this build."""
+
+
+class ComputerDisabled(ComputerUnavailable):
+    """Computer use is off (the default); nothing in this package may act."""
+
+
+def computer_enabled() -> bool:
+    return os.getenv("PERIDOT_COMPUTER_USE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def require_enabled() -> None:
+    """Fail-closed guard for every public entry point (v1.6.1: scaffold, off by default)."""
+    if not computer_enabled():
+        raise ComputerDisabled("computer use not enabled")
 
 
 class ActionDenied(PermissionError):
@@ -57,4 +72,5 @@ def get_backend() -> ComputerBackend:
     and Wayland (xdg-desktop-portal) backends. Platform modules get imported
     here, lazily, so importing core_system.computer never touches them.
     """
+    require_enabled()
     return NullBackend()
