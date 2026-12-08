@@ -352,6 +352,7 @@ class Agent3RegressionTests(unittest.TestCase):
             calls.append(dict(json))
             return FakeResponse({"response": "ok", "session_id": "session-from-server"})
 
+        self.addCleanup(setattr, mtbf.requests, "post", mtbf.requests.post)
         mtbf.requests.post = fake_post
 
         first = mtbf.send_inference_request("heavy prompt")
