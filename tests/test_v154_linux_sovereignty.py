@@ -38,6 +38,7 @@ def linux_session(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     for var in ("XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("ZAT_SCS_ENABLED", "1")  # engine.start() is opt-in
     return monkeypatch
 
 
