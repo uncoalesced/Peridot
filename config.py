@@ -7,10 +7,8 @@
 # -----------------------------------------------------------------------------
 
 import os
-import sys
 import logging
 import secrets
-import subprocess
 import time
 from pathlib import Path
 import psutil
@@ -33,26 +31,12 @@ def _detect_total_vram_mb() -> int:
     UI): measured 2026-09-25, nvidia-smi took ~1.7s per call vs ~0.1s for NVML.
     """
     try:
-        import pynvml
-        pynvml.nvmlInit()
-        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-        return int(pynvml.nvmlDeviceGetMemoryInfo(handle).total // (1024 * 1024))
+        # Single NVML -> nvidia-smi probe shared with core_system.hardware (never raises).
+        from core_system.hardware import probe_nvidia
+        gpu = probe_nvidia()
+        return round(gpu["vram_total_gb"] * 1024) if gpu else 0
     except Exception:
-        pass
-    try:
-        # Safe subprocess call without shell=True
-        cmd = ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"]
-        kwargs = {"stderr": subprocess.DEVNULL}
-        # Windows NT only: use CREATE_NO_WINDOW to suppress console window
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        output = subprocess.check_output(cmd, **kwargs).decode().strip()
-        if output:
-            # Take the first GPU's VRAM (in MB)
-            return int(output.split('\n')[0])
-    except (subprocess.CalledProcessError, FileNotFoundError, ValueError, IndexError):
-        pass
-    return 0
+        return 0
 
 def _get_model_size_mb(model_path: Path) -> int:
     """Get model size in MB: the file, or a HF folder's *.safetensors shards."""
