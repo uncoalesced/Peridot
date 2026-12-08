@@ -42,6 +42,7 @@ _VOCAB_PRE_TO_FORMAT: dict[str, str] = {
     "qwen35": "chatml",
 }
 _GGUF_METADATA_CACHE: dict[tuple, tuple] = {}  # (path, mtime_ns, size) -> result
+_GGUF_TEMPLATE_CACHE: dict[tuple, str] = {}    # same key -> tokenizer.chat_template
 _GGUF_CACHE_MAX = 8
 
 
@@ -86,6 +87,7 @@ def _read_gguf_metadata(model_path: Path) -> tuple[Optional[str], Optional[str]]
             return bytes(field.parts[field.data[0]]).decode("utf-8", errors="ignore")
 
         result = (_get_str("general.architecture"), _get_str("tokenizer.ggml.pre"))
+        _GGUF_TEMPLATE_CACHE[key] = _get_str("tokenizer.chat_template") or ""
     except Exception:
         result = (None, None)
     finally:
@@ -100,9 +102,28 @@ def _read_gguf_metadata(model_path: Path) -> tuple[Optional[str], Optional[str]]
         reader = None
 
     if len(_GGUF_METADATA_CACHE) >= _GGUF_CACHE_MAX:
-        _GGUF_METADATA_CACHE.pop(next(iter(_GGUF_METADATA_CACHE)))
+        old = next(iter(_GGUF_METADATA_CACHE))
+        _GGUF_METADATA_CACHE.pop(old)
+        _GGUF_TEMPLATE_CACHE.pop(old, None)
     _GGUF_METADATA_CACHE[key] = result
     return result
+
+
+def _gguf_chat_template(model_path: Path) -> str:
+    """tokenizer.chat_template from the GGUF header ("" when absent or unreadable)."""
+    _read_gguf_metadata(model_path)  # fills both caches in one header read
+    try:
+        st = Path(model_path).stat()
+        key = (str(model_path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (str(model_path), 0, 0)
+    return _GGUF_TEMPLATE_CACHE.get(key, "")
+
+
+# The GGUF's own chat template names the turn format; first marker found wins.
+_TEMPLATE_MARKERS = (("<|im_start|>", "chatml"), ("<|start_header_id|>", "llama3"),
+                     ("<start_of_turn>", "gemma"), ("<|start_of_role|>", "granite"),
+                     ("<|assistant|>", "phi"), ("[INST]", "mistral"))
 
 
 # HF folder models (v1.6.1): config.json model_type -> chat format. Anything
@@ -159,6 +180,10 @@ def get_model_format(model_path: Path) -> str:
     if Path(model_path).is_dir():
         return _hf_format(model_path)
     _arch, vocab_pre = _read_gguf_metadata(model_path)
+    template = _gguf_chat_template(model_path)
+    hit = next((fmt for marker, fmt in _TEMPLATE_MARKERS if marker in template), None)
+    if hit:
+        return hit
     if vocab_pre in _VOCAB_PRE_TO_FORMAT:
         return _VOCAB_PRE_TO_FORMAT[vocab_pre]
 
@@ -188,7 +213,7 @@ def model_supports_thinking(model_path: Path) -> bool:
             pass
         return "<think>" in template
     _arch, vocab_pre = _read_gguf_metadata(model_path)
-    return vocab_pre in _THINKING_VOCAB_PRE
+    return vocab_pre in _THINKING_VOCAB_PRE or "<think>" in _gguf_chat_template(model_path)
 
 
 def get_chat_template(model_format: str) -> dict:
@@ -212,6 +237,30 @@ def get_chat_template(model_format: str) -> dict:
             "user_start": "[INST] ",
             "assistant_start": "[/INST]",
             "stop_tokens": ["</s>", "[INST]"],
+        }
+    elif model_format == "gemma":  # no system role: the system text is a first user turn
+        return {
+            "sys_start": "<start_of_turn>user\n", "sys_end": "<end_of_turn>\n",
+            "user_start": "<start_of_turn>user\n", "assistant_start": "<end_of_turn>\n<start_of_turn>model\n",
+            "past_user": "<start_of_turn>user\n{}<end_of_turn>\n",
+            "past_assistant": "<start_of_turn>model\n{}<end_of_turn>\n",
+            "stop_tokens": ["<end_of_turn>", "<start_of_turn>"],
+        }
+    elif model_format == "phi":  # Phi-4-mini
+        return {
+            "sys_start": "<|system|>", "sys_end": "<|end|>",
+            "user_start": "<|user|>", "assistant_start": "<|end|><|assistant|>",
+            "past_user": "<|user|>{}<|end|>", "past_assistant": "<|assistant|>{}<|end|>",
+            "stop_tokens": ["<|end|>", "<|endoftext|>", "<|user|>"],
+        }
+    elif model_format == "granite":  # Granite 3.x / 4.x
+        return {
+            "sys_start": "<|start_of_role|>system<|end_of_role|>", "sys_end": "<|end_of_text|>\n",
+            "user_start": "<|start_of_role|>user<|end_of_role|>",
+            "assistant_start": "<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>",
+            "past_user": "<|start_of_role|>user<|end_of_role|>{}<|end_of_text|>\n",
+            "past_assistant": "<|start_of_role|>assistant<|end_of_role|>{}<|end_of_text|>\n",
+            "stop_tokens": ["<|end_of_text|>", "<|start_of_role|>"],
         }
     else:
         # Default to standard ChatML tokens (Qwen/Coder)
