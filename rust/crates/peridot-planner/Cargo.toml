@@ -1,0 +1,9 @@
+[package]
+name = "peridot-planner"
+description = "Port of core_system/tiering/planner.py; output matches plan_json() byte for byte."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
