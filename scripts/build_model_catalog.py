@@ -40,11 +40,12 @@ def compact(e: dict) -> dict:
     # Optional fields: only written when known, to keep the file small.
     for src, key in (("num_hidden_layers", "layers"), ("num_key_value_heads", "kv_heads"),
                      ("num_attention_heads", "heads"), ("head_dim", "head_dim"),
-                     ("release_date", "date"), ("hf_downloads", "downloads")):
+                     ("release_date", "date"), ("hf_downloads", "downloads"), ("license", "license")):
         if e.get(src):
             row[key] = e[src]
     if e.get("is_moe") and e.get("active_parameters"):
         row["active_b"] = round(e["active_parameters"] / 1e9, 3)
+    row["quantizer_org"] = row["repos"][0].split("/")[0]  # who made the GGUF (modelfit.QUANTIZER_ORGS)
     return row
 
 
