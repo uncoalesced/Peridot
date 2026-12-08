@@ -1,15 +1,15 @@
 # Computer use (scaffold, disabled)
 
-`core_system/computer/` is a scaffold: typed actions with validation (`actions.py`), a backend
-interface with only a `NullBackend` (`backend.py`), a policy (`policy.py`) and tool definitions plus
-a handler (`tools.py`). It is **not wired** into tool dispatch (`core_system/extensions/tools.py`) or
-the agent loop, and the model is never offered these tools.
+`core_system/computer/` is a scaffold with four parts: typed actions with validation (`actions.py`), a backend
+interface that has only a `NullBackend` (`backend.py`), a policy (`policy.py`), and tool definitions plus
+a handler (`tools.py`). It is not wired into tool dispatch (`core_system/extensions/tools.py`) or
+the agent loop, so the model is never offered these tools.
 
 ## Fail-closed guard
 
 Every public entry (`handle`, `from_tool_call`, `get_backend`, `computer_tool_catalog`) refuses with
-`computer use not enabled` unless the environment variable `PERIDOT_COMPUTER_USE` is `1`/`true`/`yes`/`on`.
-Default is off. Even when on, only `NullBackend` exists, so nothing can act on the screen.
+`computer use not enabled` unless the environment variable `PERIDOT_COMPUTER_USE` is `1`, `true`, `yes` or `on`.
+It is off by default. Even when on, only `NullBackend` exists, so nothing can act on the screen.
 Tests: `tests/test_computer_guard.py`.
 
 ## Known issues, tracked for v1.7 (not fixed in v1.6.1)
