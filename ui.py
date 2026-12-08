@@ -210,6 +210,9 @@ SERVER_URL = server_url()
 HEADERS = {"Authorization": f"Bearer {API_KEY}"}
 
 
+ENGINE_CHOICES = ("auto", "llama.cpp", "llama-server", "strata-poly", "basalt")
+
+
 # --- MESSAGE QUEUE (pure, no Tk) ---
 class MessageQueue:
     """Prompts sent while a reply is in flight; they go out in order after it."""
@@ -948,10 +951,12 @@ class PeridotUI:
     def _populate_models(self):
         """Fill the swap dropdown from MODEL_DIR (.gguf + HF folders), rated against total VRAM."""
         choices = model_choices(MODEL_DIR, TOTAL_VRAM_GB)
+        keep = self.available_models_map.get(self.model_var.get()) if hasattr(self, "available_models_map") else None
         self.available_models_map = dict(choices)
         self.model_dropdown["values"] = ([label for label, _ in choices]
                                          or [" [ERROR] no models in models/ - use GET MODELS."])
-        self.model_dropdown.current(0)
+        # A refresh (e.g. after a download) keeps the model the user had selected.
+        self.model_dropdown.current(next((i for i, (_, n) in enumerate(choices) if n == keep), 0))
 
     # --- GET MODELS (core_system.modelfit: hardware check, top 3, any HF repo, download) ---
     def _build_get_models(self, parent):
@@ -972,23 +977,35 @@ class PeridotUI:
         self._small_button(row, "FIND TOP 3", self._find_models).pack(side=tk.LEFT, padx=(0, PAD))
         self.btn_download = self._small_button(row, "DOWNLOAD", self._download_model)
         self.btn_download.pack(side=tk.LEFT)
-        self._fits, self._dl_cancel = [], None
+        self.lbl_dl = tk.Label(parent, text="", bg=COLOR_BG, fg=MUTED, font=FONT_CODE, anchor="w")
+        self.lbl_dl.pack(fill=tk.X)
+        self._fits, self._dl_cancel, self._fit_busy = [], None, False
 
     def _fit_task(self, work):
         """Run work() -> (hardware text, fits) off the Tk thread, then show the result."""
+        if self._fit_busy:  # a second click while Hugging Face is still answering does nothing
+            return
+        self._fit_busy = True
         self.lbl_fit_hw.config(text="   Checking...")
         def task():
             try:
                 text, fits = work()
                 self.ui_call(self._show_fits, text, fits)
-            except Exception as e:  # offline, bad repo id, HF error
+            except OSError as e:  # urllib: no network / DNS / timeout
+                self.ui_call(self._show_fits, f"   Hugging Face unreachable ({e}).", [])
+            except Exception as e:  # bad repo id, HF error
                 self.ui_call(self._show_fits, f"   [ERROR] {e}", [])
         threading.Thread(target=task, daemon=True).start()
 
     def _find_models(self):
         def work():
             hw = modelfit.detect()
-            return hw.summary(), [p for p in modelfit.recommend(hw, 3, resolve=True) if p.files]
+            picks = modelfit.recommend(hw, 3, resolve=True,
+                                       allow_noncommercial=bool(local_settings.get("models.allow_noncommercial")))
+            found = [p for p in picks if p.files]
+            if picks and not found:  # resolve() keeps catalog estimates without files when HF is down
+                return f"{hw.summary()}\n   Hugging Face unreachable: no files to offer. Try again online.", []
+            return hw.summary(), found
         self._fit_task(work)
 
     def _check_repo(self):
@@ -1002,13 +1019,15 @@ class PeridotUI:
         self._fit_task(work)
 
     def _show_fits(self, text, fits):
+        self._fit_busy = False
         self._fits = fits
         self.lbl_fit_hw.config(text=text)
         self.fit_list.delete(0, tk.END)
         for f in fits:
             name = f.name.split("/")[-1]
             head = f.file if name == f.file else f"{name}  ·  {f.file}"
-            self.fit_list.insert(tk.END, f"{head}  ·  {f.size_gb:.1f} GB  ·  {f.level}  ·  ~{f.tps:.0f} tok/s")
+            tier = "  ·  experts VRAM/RAM/disk" if f.mode == modelfit.MOE_TIER else ""
+            self.fit_list.insert(tk.END, f"{head}  ·  {f.size_gb:.1f} GB  ·  {f.level}{tier}  ·  ~{f.tps:.0f} tok/s")
         if fits:
             self.fit_list.selection_set(0)
 
@@ -1028,7 +1047,7 @@ class PeridotUI:
 
         def progress(done, total):
             pct = f"{done * 100 // total}%" if total else f"{done / 1024 ** 3:.2f} GB"
-            self.ui_call(self._set_status, f"DOWNLOAD {fit.file}: {pct}")
+            self.ui_call(self.lbl_dl.config, text=f"   Downloading {fit.file}: {pct}")
 
         def task():
             try:
@@ -1045,7 +1064,7 @@ class PeridotUI:
     def _download_done(self, msg):
         self._dl_cancel = None
         self.btn_download.config(text="DOWNLOAD")
-        self._set_status("GET MODELS: idle")
+        self.lbl_dl.config(text="")
         self._populate_models()
         self.display_system_message(msg)
 
@@ -1247,6 +1266,63 @@ class PeridotUI:
         row.pack(fill=tk.X, pady=(0, PAD))
         self._small_button(row, "SAVE", self._save_invocation).pack(side=tk.LEFT, padx=(0, PAD))
         self._small_button(row, "COPY MCP SETUP", self._copy_mcp_setup, fg=LIME).pack(side=tk.LEFT)
+        tk.Frame(parent, bg=BORDER, height=1).pack(fill=tk.X, pady=(PAD_L, PAD_L))
+
+        self._section(parent, ">> INFERENCE ENGINE (LOCAL ONLY):")
+        self.engine_var = tk.StringVar(value="auto")
+        self.engine_combo = ttk.Combobox(parent, textvariable=self.engine_var, state="readonly",
+                                         values=ENGINE_CHOICES, font=FONT_CODE)
+        self.engine_combo.pack(fill=tk.X, pady=(0, PAD))
+        self.engine_combo.bind("<<ComboboxSelected>>", self._save_engine)
+        row = tk.Frame(parent, bg=COLOR_BG)
+        row.pack(fill=tk.X, pady=(0, PAD))
+        for name in ("strata-poly", "llama-server"):
+            self._small_button(row, f"INSTALL {name.upper()}",
+                               lambda n=name: self._install_engine(n)).pack(side=tk.LEFT, padx=(0, PAD))
+        self.engine_status = tk.Label(parent, text="", bg=COLOR_BG, fg=MUTED, font=FONT_SMALL, anchor="w",
+                                      justify=tk.LEFT, wraplength=440)
+        self.engine_status.pack(fill=tk.X, pady=(0, PAD_L))
+
+    def _refresh_engine_status(self):
+        """Engine availability lines, probed off the Tk thread (the GPU probe can take a moment)."""
+        def task():
+            from core_system.providers import basalt, strata_poly
+            lines = []
+            for name, (ok, why) in (("strata-poly", strata_poly.status()),
+                                    ("llama-server", self._llama_server_status()),
+                                    ("basalt", basalt.status())):
+                lines.append(f"{name}: {why}" if not ok else f"{name}: installed ({why})")
+            text = "\n".join(lines)
+            self.ui_call(self._set_engine_status, text)
+        threading.Thread(target=task, daemon=True).start()
+
+    def _set_engine_status(self, text):
+        self.engine_status.config(text=text)
+
+    @staticmethod
+    def _llama_server_status():
+        from core_system.providers.llama_server import DEFAULT_BIN
+        exe = Path(os.environ.get("LLAMA_SERVER_BIN") or DEFAULT_BIN)
+        return (True, str(exe)) if exe.is_file() else (False, f"missing: {exe} (use Install engine)")
+
+    def _save_engine(self, _event=None):
+        self._post_settings({"engine.selector": self.engine_var.get()}, "Inference engine")
+
+    def _install_engine(self, name):
+        """Explicit user action: downloads the pinned, hash-checked archive (see scripts/fetch_engine.py)."""
+        if not messagebox.askyesno("Install engine", f"Download and install {name} from its pinned GitHub release?",
+                                   parent=self.root):
+            return
+
+        def task():
+            from scripts import fetch_engine
+            try:
+                fetch_engine.install_engine(name, progress=lambda t: self.ui_call(self._set_engine_status, t))
+                self.ui_call(self.display_system_message, f"ENGINE | {name} installed.")
+            except Exception as e:
+                self.ui_call(self.display_system_message, f"ENGINE | {name} install failed: {e}")
+            self.ui_call(self._refresh_engine_status)
+        threading.Thread(target=task, daemon=True).start()
 
     def _load_settings(self):
         def task():
@@ -1283,6 +1359,8 @@ class PeridotUI:
         self.idle_min_var.set(str(max(1, int(s.get("invocation.idle_unload_s", 300)) // 60)))
         self.review_s_var.set(str(int(s.get("invocation.review_timeout_s", 120))))
         self.model_invoke_var.set(bool(s.get("extensions.model_invoke", True)))
+        self.engine_var.set(s.get("engine.selector", "auto"))
+        self._refresh_engine_status()
         if label:
             self.display_system_message(f"SETTINGS | {label} saved.")
 
