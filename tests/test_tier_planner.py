@@ -74,7 +74,10 @@ def test_free_vram_not_total_drives_the_plan():
 # ── gguf_dir ────────────────────────────────────────────────────────────────
 def _write_shard(path, tensors):
     np = pytest.importorskip("numpy")
-    gguf = gguf_dir._gguf()
+    try:
+        gguf = gguf_dir._gguf()
+    except ImportError:  # CI has no llama.cpp/gguf-py checkout
+        pytest.skip("llama.cpp/gguf-py not present")
     w = gguf.GGUFWriter(str(path), "llama")
     w.add_block_count(2)
     for name, n in tensors:
