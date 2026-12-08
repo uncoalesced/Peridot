@@ -1,0 +1,72 @@
+{
+  "always_vram": {
+    "bytes": 5274861568,
+    "groups": {
+      "attention": 888274944,
+      "embd_output": 860565504,
+      "ffn": 3524788224,
+      "norms": 1232896
+    }
+  },
+  "budget": {
+    "ram_mib": 4096,
+    "ram_reserve_mib": 1536,
+    "vram_mib": 3072,
+    "vram_overhead_mib": 512
+  },
+  "ctx": 8192,
+  "ctx_requested": 8192,
+  "experts": {
+    "cold_disk": 0,
+    "hot_vram": 0,
+    "llama_n_cpu_moe": 0,
+    "llama_vram_layers": 0,
+    "per_expert_slot_bytes": 0,
+    "warm_ram": 0
+  },
+  "hardware": {
+    "backend": "cuda",
+    "nvme": true,
+    "ram_avail_mib": 5632,
+    "vram_free_mib": 3584
+  },
+  "kv_bytes": 641728512,
+  "kv_type": "q8_0",
+  "layers": {
+    "cpu": 20,
+    "gpu": 16
+  },
+  "llama_flags": [
+    "-ngl",
+    "16",
+    "-fa",
+    "on",
+    "-ctk",
+    "q8_0",
+    "-ctv",
+    "q8_0",
+    "-c",
+    "8192"
+  ],
+  "model": {
+    "family": "qwen3",
+    "moe": false,
+    "n_experts": 0,
+    "n_layers": 36,
+    "name": "Qwen3-8B Q4_K_M"
+  },
+  "ple": null,
+  "schema": 1,
+  "strata_flags": [
+    "--vram-pool",
+    "--kv",
+    "q8_0"
+  ],
+  "usage": {
+    "ram_mib": 2678,
+    "vram_mib": 2963
+  },
+  "warnings": [
+    "partial_gpu_offload"
+  ]
+}
