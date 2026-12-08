@@ -131,3 +131,13 @@ def test_research_status_reports_reingest_flag(real):
     server.vault = types.SimpleNamespace(index=types.SimpleNamespace(size=3), reingest_needed=True)
     body = client.get("/research/status", headers=auth).get_json()
     assert body["vault_reingest_needed"] is True and body["vault_sectors"] == 3
+
+
+@pytest.mark.parametrize("version,ok", [((3, 11), True), ((3, 12), True), ((3, 13), False), ((3, 10), False)])
+def test_wizard_rejects_unsupported_python(version, ok):
+    """Issue #62: an unsupported interpreter failed inside pip with 'not a supported wheel'."""
+    import install_wizard
+    msg = install_wizard.unsupported_python(version)
+    assert (msg == "") is ok
+    if not ok:
+        assert "3.11 or 3.12" in msg
