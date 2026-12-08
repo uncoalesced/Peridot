@@ -4,7 +4,7 @@
 # Engineered by uncoalesced.
 # -----------------------------------------------------------------------------
 
-from core_system.prompting.constitution import build_system_prompt
+from core_system.prompting.constitution import build_system_prompt, get_chat_template
 from core_system.prompting.sanitize import neutralize
 
 THINK_SEED = "<think>\n"
@@ -56,5 +56,11 @@ def build_full_context(rag_context, chat_history, current_prompt, model_format, 
             else:
                 prompt_str += f"{turn['content']}</s>"
         prompt_str += f"[INST] {current_prompt}[/INST]"
+
+    else:  # gemma / phi / granite: the turn strings come from constitution.get_chat_template
+        tmpl = get_chat_template(model_format)
+        for turn in chat_history:
+            prompt_str += tmpl["past_assistant" if turn['role'] == "assistant" else "past_user"].format(turn['content'])
+        prompt_str += f"{tmpl['user_start']}{current_prompt}{tmpl['assistant_start']}"
 
     return prompt_str
