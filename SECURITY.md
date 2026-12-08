@@ -4,231 +4,50 @@
 
 ### Threat Model & Defense Architecture — v1.6.1b0
 
-*Defense-in-Depth. Local-First. Air-Gapped by Design.*
-
 </div>
 
----
+## Threat model
 
-# `> THREAT MODEL`
+Peridot runs on local hardware and assumes the following.
 
-Peridot is a sovereign AI kernel engineered to operate strictly on local hardware.
+- **The host OS is trusted.** The machine and its operating system are under the operator's control. Peridot does not depend on remote infrastructure.
+- **The user is the administrator.** The person at the terminal sets policy. Peridot adds no remote policy enforcement, hidden moderation or cloud-managed restrictions.
+- **Other local processes may be hostile.** Malware, unauthorized scripts and compromised browser tabs may try to hijack the inference API, drain VRAM, read context memory, abuse subprocess execution or interfere with orchestration. The defenses below are built for that case.
 
-The architecture assumes the following threat landscape:
+## Active defenses
 
----
+### Local-only API
 
-## The Host OS Is Trusted
+The inference server binds to `127.0.0.1` by default (`SERVER_HOST` in `config.py`) and does not accept outside traffic. It sends no CORS headers, so browsers block cross-origin reads.
 
-Peridot assumes the physical machine and operating system remain under the direct control of the operator.
+### Offline libraries
 
-The kernel is designed for:
-- local execution
-- local administration
-- local authority
+`config.py` sets `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` to `1` after `.env` loads, so a stale or hand-edited `.env` cannot reopen outbound traffic. Model downloads run in a separate child process, the only part of the system allowed network access. Peridot does not phone home.
 
-without dependence on remote infrastructure.
+### API authentication
 
----
+`server.py` reads an API key from the untracked `.env` file and returns `403` for any request without a matching `Authorization: Bearer` header. The setup wizard generates the key with `secrets.token_hex(32)`.
 
-## The User Is Sovereign
+### Volatile answer cache
 
-The human operating the terminal is considered the administrator.
+The L1 cache (`l1_cache`) lives in RAM only and is lost on shutdown. Context memory reaches disk only when you ingest documents into the vault.
 
-Peridot does not impose:
-- remote policy enforcement
-- hidden moderation layers
-- cloud-managed restrictions
-- external execution control
+### Input handling
 
-The operator retains authority over runtime behavior.
+`core_system/security.py` caps prompts at 24,000 characters and strips null bytes. It does not filter content: prompt text is never executed, and keyword blocking refused legitimate questions. Execution is restricted where it happens, by the plugin sandbox, the allowlist for delegated file access, and the path blacklist.
 
----
+### Folding@Home commands
 
-## Local Processes May Be Malicious
+The research module only sends a fixed set of Folding@Home commands: `pause`, `unpause`, `finish` and `shutdown`. Anything else is rejected and logged as a security block.
 
-Peridot assumes other local processes may attempt to:
-- hijack the inference API
-- siphon VRAM resources
-- exfiltrate contextual memory
-- abuse subprocess execution
-- interfere with runtime orchestration
+### Path blacklist
 
-This includes:
-- compromised browser tabs
-- malware
-- unauthorized scripts
-- hostile local applications
+Core routing refuses sensitive system paths before touching the filesystem. Examples are `/etc/` and `C:\Windows\`; the full list is `SENSITIVE_DIRS` in `core_system/security.py`.
 
-The security architecture is engineered accordingly.
+## Reporting a vulnerability
 
----
+Do **not** open a public GitHub issue for any of these:
 
-# `> ACTIVE DEFENSES`
-
-## v1.3.2-beta
-
-Peridot implements a strict defense-in-depth architecture designed to protect:
-- host hardware
-- local inference execution
-- runtime integrity
-- contextual privacy
-
----
-
-## Air-Gapped Operation
-
-The inference server binds exclusively to:
-
-```text
-127.0.0.1
-```
-
-External network traffic is not accepted.
-
-The runtime is intentionally isolated from public network exposure.
-
----
-
-## Sovereign Telemetry Suppression
-
-Global environment variables:
-
-```text
-HF_HUB_OFFLINE
-TRANSFORMERS_OFFLINE
-```
-
-force external libraries into offline operation.
-
-This architecture:
-- suppresses upstream telemetry
-- blocks silent synchronization
-- prevents remote model fetches
-- enforces deterministic local execution
-
-The runtime does not phone home.
-
----
-
-## Cryptographic Handshake Authentication
-
-Peridot uses a localized, untracked:
-
-```text
-.env
-```
-
-configuration for API authentication.
-
-The Neural Engine:
-
-```text
-server.py
-```
-
-returns:
-
-```text
-403 FORBIDDEN
-```
-
-for any request lacking the required:
-
-```text
-Authorization: Bearer
-```
-
-authentication header.
-
-No unauthenticated internal or external request is permitted to access inference execution.
-
----
-
-## Zero Disk-Footprint Memory Layer
-
-The primary:
-
-```text
-l1_cache
-```
-
-operates entirely within volatile ephemeral RAM.
-
-Contextual memory is not serialized to disk unless explicitly routed into the encrypted Vector Store architecture.
-
-The runtime prioritizes:
-- transient memory handling
-- reduced forensic residue
-- minimal persistent exposure
-
-during standard operation.
-
----
-
-## Application-Layer Input Sanitization
-
-All prompts are sanitized through:
-
-```text
-core_system/security.py
-```
-
-before inference execution begins.
-
-Sanitization routines scan for:
-- shell injection payloads
-- arbitrary code execution attempts
-- subprocess abuse
-- unsafe execution directives
-
-including patterns such as:
-
-```python
-os.system()
-```
-
-and related execution vectors.
-
----
-
-## Subprocess Whitelisting
-
-The Folding@Home WebSocket integration operates under strict directive whitelisting.
-
-The Medical Research subsystem only accepts approved JSON state directives:
-
-```text
-pause
-fold
-```
-
-No arbitrary subprocess execution is permitted through the research orchestration layer.
-
----
-
-## Path Traversal Protection
-
-Core routing logic explicitly blocks access to:
-- sensitive operating system directories
-- protected system paths
-- cryptographic material
-- privileged runtime locations
-
-Examples include:
-
-```text
-/etc/
-C:\Windows\
-```
-
-Path traversal attempts are rejected before filesystem interaction occurs.
-
----
-
-# `> REPORTING A VULNERABILITY`
-
-If you discover vulnerabilities involving:
 - arbitrary code execution
 - VRAM hijacking
 - authentication bypass
@@ -237,27 +56,13 @@ If you discover vulnerabilities involving:
 - sandbox escape
 - privilege escalation
 
-do **NOT** open a public GitHub issue.
-
-Instead, report the vulnerability privately to:
+Report it privately to:
 
 ```text
 uncoalesced@gmail.com
 ```
 
-Include:
-- reproduction steps
-- affected subsystem
-- proof-of-concept details
-- environment information where applicable
-
-The uncoalesced collective will:
-- acknowledge reports within 48 hours
-- validate findings
-- coordinate remediation
-- prepare patches before public disclosure
-
-Responsible disclosure is expected.
+Include reproduction steps, the affected subsystem, proof-of-concept details and your environment. We will acknowledge reports within 48 hours, validate the finding, coordinate a fix, and prepare patches before public disclosure. Please keep the report private until then.
 
 ---
 
@@ -266,9 +71,5 @@ Responsible disclosure is expected.
 `PERIDOT SECURITY POLICY` · `v1.6.1b0`
 
 **Engineered by uncoalesced**
-
-*Air-Gapped Execution.*  
-*Defense-in-Depth Security.*  
-*Local Sovereignty.*
 
 </div>
