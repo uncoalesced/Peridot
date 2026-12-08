@@ -14,6 +14,7 @@ one implementation is exactly where behaviour drifts silently, so the contracts
 the call sites depend on are pinned here.
 """
 
+import importlib.util
 import json
 
 import pytest
@@ -127,9 +128,9 @@ def test_process_match_is_exact_and_rooted(monkeypatch):
     root = bu.PERIDOT_ROOT
     mine = _P(1, ["python", str(root / "server.py")])
     test_main = _P(2, ["python", "-m", "pytest", str(root / "tests" / "test_main.py")])
-    other = _P(3, ["python", "D:/other_checkout/server.py"])
+    other = _P(3, ["python", str(root.parent / "other_checkout" / "server.py")])
     rel_mine = _P(4, ["python", "launcher.py"], cwd=str(root))
-    rel_other = _P(5, ["python", "main.py"], cwd="D:/other_checkout")
+    rel_other = _P(5, ["python", "main.py"], cwd=str(root.parent / "other_checkout"))
     _patch_iter(monkeypatch, [mine, test_main, other, rel_mine, rel_other])
     assert [p.pid for p in bu.find_peridot_processes()] == [1, 4]
 
@@ -231,14 +232,17 @@ def test_results_dir_is_the_single_shared_location():
         benchmark_gpu_utilization,
         benchmark_inference,
         benchmark_memory_stability,
-        benchmark_vram_hammer,
     )
+
+    modules = [benchmark_cold_start, benchmark_gpu_utilization,
+               benchmark_inference, benchmark_memory_stability]
+    if importlib.util.find_spec("torch") is not None:  # vram_hammer imports torch
+        from benchmarking import benchmark_vram_hammer
+        modules.append(benchmark_vram_hammer)
 
     assert bu.RESULTS_DIR.name == "results"
     assert bu.RESULTS_DIR.parent.name == "benchmarking"
-    for module in (benchmark_cold_start, benchmark_gpu_utilization,
-                   benchmark_inference, benchmark_memory_stability,
-                   benchmark_vram_hammer):
+    for module in modules:
         assert module.RESULTS_DIR == bu.RESULTS_DIR
 
 
