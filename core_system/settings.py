@@ -32,6 +32,21 @@ DEFAULTS = {
     "invoke.allow_writes": False,
     "plugins.approved": {},
     "model.active": "",
+    # Detected by core_system.hardware ("cuda" | "rocm" | "vulkan" | "cpu"); "" until first probe.
+    "hardware.backend": "",
+    # Engine selector (core_system.providers.provider_for): auto | llama.cpp | llama-server | strata-poly | basalt.
+    # auto = strata-poly for supported families once the B0 benchmark sets strata_gate_passed and the binary
+    # is installed; else in-process llama.cpp, or llama-server for tier plans. basalt needs a .basalt pack.
+    "engine.selector": "auto",
+    "engine.strata_gate_passed": False,
+    "engine.basalt_pack": "",
+    # Qwen4 sampling presets (B6): thinking 1.0/0.95/top_k 20, plain 0.7/0.8 + presence 1.5, tool steps 0.2.
+    # Applied only when the loaded model's file name says Qwen4; off = the config.py TEMPERATURE/TOP_P values.
+    "sampling.qwen4_presets": True,
+    # Model picker (modelfit.recommend): offer non-commercial / unknown-licence models (e.g. cc-by-nc).
+    "models.allow_noncommercial": False,
+    # Tier planner (B8): use tools/peridot-ctl(.exe) when present; any failure falls back to the Python planner.
+    "tiering.rust_ctl": True,
     # Computer use (core_system/computer): scaffold only in v1.6.0, off.
     "computer.enabled": False,
     "computer.require_approval": True,
