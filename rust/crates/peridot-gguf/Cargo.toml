@@ -1,0 +1,9 @@
+[package]
+name = "peridot-gguf"
+description = "Constant-memory GGUF v3 header and tensor-directory reader, adapted from PolyStrata strata-gguf-preflight (MIT)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
