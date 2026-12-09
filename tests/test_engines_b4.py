@@ -191,6 +191,24 @@ def test_translate_flags_and_command(tmp_path, monkeypatch):
     assert cfg["host"] == "127.0.0.1" and "--lock-experts" not in cfg["args"] and "--family" not in cfg["args"]
 
 
+def test_rendered_chatml_becomes_messages_for_the_strata_server(tmp_path):
+    # PolyStrata's server has no /v1/completions: Peridot's rendered prompt must go as messages, once.
+    p = ("<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi\nthere<|im_end|>\n"
+         "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    msgs, thinking = strata_poly.chatml_to_messages(p)
+    assert msgs == [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi\nthere"}]
+    assert thinking is False
+    assert strata_poly.chatml_to_messages(p.rsplit("</think>", 1)[0])[1] is True  # open think: model reasons
+    assert strata_poly.chatml_to_messages("plain text") == ([{"role": "user", "content": "plain text"}], None)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    payload = StrataPolyProvider(model).build_payload(p, max_tokens=8)
+    assert "prompt" not in payload and payload["messages"] == msgs
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    given = [{"role": "user", "content": "x"}]
+    assert StrataPolyProvider(model).build_payload("ignored", messages=given)["messages"] == given
+
+
 def test_profile_skipped_when_present(tmp_path, monkeypatch):
     monkeypatch.setattr(strata_poly, "STORAGE", tmp_path)
     model = tmp_path / "m.gguf"
