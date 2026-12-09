@@ -43,6 +43,8 @@ SKIP_DIRS = {
     "mcp",
     # Third-party upstream clones kept for porting (gitignored), not Peridot code.
     "mirror",
+    # Engines installed on demand (gitignored): binaries plus PolyStrata's own front end.
+    "tools",
 }
 
 # Modules that cannot be imported in a bare test process, with the reason.
