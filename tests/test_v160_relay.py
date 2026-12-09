@@ -166,6 +166,12 @@ class RelayLockTests(unittest.TestCase):
         self.lock.write_text("not-a-pid")
         self.assertTrue(relay_mod.acquire_lock(self.lock))
 
+    def test_lock_lands_with_its_pid_and_leaves_no_temp(self):
+        # Linked into place whole: a second relay never reads an empty lock.
+        self.assertTrue(relay_mod.acquire_lock(self.lock))
+        self.assertEqual(self.lock.read_text(), str(os.getpid()))
+        self.assertEqual([p.name for p in self.lock.parent.iterdir()], [self.lock.name])
+
 
 class RelayImportTests(unittest.TestCase):
     def test_relay_import_stays_light(self):
