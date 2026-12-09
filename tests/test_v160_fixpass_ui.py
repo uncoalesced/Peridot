@@ -11,6 +11,7 @@ toggle, and the core.py side (ledger guard, reasoning/cancelled plumbing).
 Live checks share the session window from tests/conftest.py.
 """
 
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -54,7 +55,14 @@ def test_model_fit_bands():
 
 def _sized(path, size):
     with open(path, "wb") as f:
-        f.truncate(size)
+        if sys.platform == "win32":  # NTFS allocates truncate()d space unless the file is sparse: ~10 GB a run
+            import ctypes
+            import msvcrt
+            ctypes.windll.kernel32.DeviceIoControl(msvcrt.get_osfhandle(f.fileno()), 0x000900C4,  # FSCTL_SET_SPARSE
+                                                   None, 0, None, 0, ctypes.byref(ctypes.c_ulong()), None)
+        if size:  # not truncate(): on Windows it writes the zeros out; a write past EOF leaves a hole
+            f.seek(size - 1)
+            f.write(b"\0")
 
 
 def test_model_choices_lists_only_gguf(tmp_path):
