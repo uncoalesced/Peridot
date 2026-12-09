@@ -21,6 +21,7 @@ Every call passes through core_system.security.is_model_download_safe first
 (Peridot Directive #2: external interaction routes through the security layer).
 """
 
+import importlib.util
 import os
 import sys
 import json
@@ -69,6 +70,9 @@ def _spawn_fetch_child(payload: dict, timeout: int) -> subprocess.CompletedProce
     child_env["TRANSFORMERS_OFFLINE"] = "0"
     child_env["HF_HUB_DISABLE_TELEMETRY"] = "1"
     child_env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+    # A user-level HF_HUB_ENABLE_HF_TRANSFER=1 without the hf_transfer package makes every download fail.
+    if importlib.util.find_spec("hf_transfer") is None:
+        child_env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
 
     kwargs = {}
     if sys.platform == "win32":
