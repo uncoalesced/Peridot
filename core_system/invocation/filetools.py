@@ -27,7 +27,11 @@ MAX_ENTRIES = 500
 MAX_WRITE = 1024 * 1024  # bytes (utf-8)
 # Launchable / auto-run file types and startup, VCS and editor-config folders are never written.
 WRITE_BLOCK_SUFFIXES = {".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta", ".lnk",
-                        ".url", ".scr", ".com", ".exe", ".dll", ".py", ".pyw", ".pth", ".jar", ".sh", ".msi", ".reg"}
+                        ".url", ".scr", ".com", ".exe", ".dll", ".py", ".pyw", ".pth", ".jar", ".sh", ".msi", ".reg",
+                        # Explorer runs or follows these on view/open (.scf leaks NTLM hashes).
+                        ".scf", ".settingcontent-ms", ".library-ms", ".searchconnector-ms", ".cpl", ".pif",
+                        ".inf", ".msc", ".application", ".appref-ms", ".gadget", ".wsh", ".mjs", ".cjs",
+                        ".vb", ".ps1xml", ".psd1"}
 WRITE_BLOCK_PARTS = {".git", ".vscode", "startup", "start menu"}
 DENIED = "Path is outside the folders allowlisted for Sovereign Invocation."
 # Peridot's own install (settings, code, ledger) is never reachable, even when an
