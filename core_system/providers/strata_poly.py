@@ -19,7 +19,7 @@ port, with a generated run config {exe, args, tokenizer, model_name}. All paths 
     STRATA_POLY_HOME       folder holding strata-poly(.exe) [+ terminal/]   (default tools/strata-poly)
     STRATA_POLY_BIN        the engine binary
     STRATA_POLY_SERVER     terminal/serve/server.py
-    STRATA_POLY_TOKENIZER  the model's tokenizer folder (exported by PolyStrata's setup)
+    STRATA_POLY_TOKENIZER  the model's tokenizer folder (default: extracted from the GGUF on first load)
     STRATA_POLY_PYTHON     interpreter for the server
 
 Memory: Peridot never passes --lock-experts / mlock flags; PolyStrata's own RAM admission decides.
@@ -61,8 +61,46 @@ def server_path() -> Path:
     return Path(os.environ.get("STRATA_POLY_SERVER") or home() / "terminal" / "serve" / "server.py")
 
 
-def tokenizer_dir() -> Path:
-    return Path(os.environ.get("STRATA_POLY_TOKENIZER") or home() / "tokenizer")
+def _stem(model_path: Path | str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", Path(model_path).stem)
+
+
+def tokenizer_dir(model_path: Path | str | None = None) -> Path:
+    """STRATA_POLY_TOKENIZER, else one folder per model (a tokenizer from another model would be wrong)."""
+    env = os.environ.get("STRATA_POLY_TOKENIZER")
+    if env:
+        return Path(env)
+    if model_path is None:
+        return home() / "tokenizer"
+    return home() / "tokenizers" / _stem(model_path) / "tokenizer"
+
+
+def ensure_tokenizer(model_path: Path | str, timeout: float = 600.0) -> Path:
+    """The model's tokenizer folder, extracted from the GGUF's own metadata on first use.
+
+    Uses PolyStrata's terminal/tools/strata_tokenizer.py (shipped with the front end); local only.
+    vocab.json is written last by that tool, so it marks a complete folder.
+    """
+    tok = tokenizer_dir(model_path)
+    if (tok / "vocab.json").is_file():
+        return tok
+    if os.environ.get("STRATA_POLY_TOKENIZER"):
+        raise ProviderLoadError(f"strata-poly tokenizer folder is incomplete: {tok} (no vocab.json).")
+    tool = server_path().parents[1] / "tools" / "strata_tokenizer.py"
+    if not tool.is_file():
+        raise ProviderLoadError(f"strata-poly needs the model's tokenizer, and the extractor is missing: {tool} "
+                                "(reinstall the engine, or set STRATA_POLY_TOKENIZER).")
+    creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        done = subprocess.run([python_path(), str(tool), "--gguf", str(model_path), "--out", str(tok.parent)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, stdin=subprocess.DEVNULL, creationflags=creation)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ProviderLoadError(f"strata-poly tokenizer extraction failed: {e}") from e
+    if done.returncode != 0 or not (tok / "vocab.json").is_file():
+        raise ProviderLoadError(f"strata-poly tokenizer extraction failed (code {done.returncode}): "
+                                f"{(done.stderr or done.stdout)[-400:]}")
+    return tok
 
 
 def python_path() -> str:
@@ -84,8 +122,7 @@ def status() -> tuple[bool, str]:
 
 
 def profile_path(model_path: Path | str) -> Path:
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(model_path).stem)
-    return STORAGE / f"expert-profile-{stem}.bin"
+    return STORAGE / f"expert-profile-{_stem(model_path)}.bin"
 
 
 def translate_flags(flags: list[str], profile: Path | None) -> tuple[list[str], str | None]:
@@ -140,10 +177,7 @@ class StrataPolyProvider(LlamaServerProvider):
         ok, why = status()
         if not ok:
             raise ProviderLoadError(f"strata-poly is not available: {why}")
-        tok = tokenizer_dir()
-        if not tok.is_dir():
-            raise ProviderLoadError(f"strata-poly needs the model's tokenizer folder at {tok} "
-                                    "(export it with PolyStrata's setup, or set STRATA_POLY_TOKENIZER).")
+        tok = ensure_tokenizer(self.model_path)
         STORAGE.mkdir(parents=True, exist_ok=True)
         self._cfg = STORAGE / f"strata-poly-run-{port}.json"
         self._cfg.write_text(json.dumps({
