@@ -1,5 +1,5 @@
 # -----------------------------------------------------------------------------
-# PERIDOT SOVEREIGN KERNEL v1.6.1-beta | NEURAL ENGINE & INGESTION CORE
+# PERIDOT SOVEREIGN KERNEL v1.6.1 | NEURAL ENGINE & INGESTION CORE
 # Copyright (C) 2026 uncoalesced
 # Licensed under the MIT License.
 # Engineered by uncoalesced.
@@ -298,7 +298,7 @@ def idle_monitor():
 def boot_engine():
     global llm
     print(f"\n{'='*50}")
-    print("   PERIDOT NEURAL ENGINE (v1.6.1-beta SOVEREIGN KERNEL)")
+    print("   PERIDOT NEURAL ENGINE (v1.6.1 SOVEREIGN KERNEL)")
     print(f"{'='*50}")
     
     if not MODEL_PATH.exists():
@@ -491,8 +491,8 @@ def vault_search():
 
 @app.route("/ask", methods=["POST"])
 @require_auth
+@limiter.limit("60 per minute")  # outside queue_requests: a 429 never waits for the lock
 @queue_requests
-@limiter.limit("60 per minute")
 def ask():
     return _ask_impl()
 
@@ -518,11 +518,14 @@ def ask_stream():
     _ask_impl's finally) span the stream, not just this view's return.
     """
     events: "queue.Queue[dict]" = queue.Queue()
+    gone = threading.Event()  # the client closed the stream
 
     @copy_current_request_context
     def worker():
         try:
             with _locked(QUEUE_LOCK_TIMEOUT_S) as got:
+                if got and gone.is_set():
+                    return  # nobody is reading: do not start a generation
                 result = (_busy() if not got else
                           _ask_impl(delta_sink=lambda text: events.put({"delta": text}),
                                     event_sink=events.put))
@@ -536,11 +539,18 @@ def ask_stream():
     threading.Thread(target=worker, daemon=True).start()
 
     def stream():
-        while True:
-            event = events.get()
-            yield json.dumps(event) + "\n"
-            if event.get("done"):
-                return
+        try:
+            while True:
+                event = events.get()
+                yield json.dumps(event) + "\n"
+                if event.get("done"):
+                    return
+        except GeneratorExit:
+            # Werkzeug closes this generator when the client drops the stream.
+            # Without this the worker generates on and holds inference_lock.
+            gone.set()
+            _cancel.set()
+            raise
 
     return Response(stream(), mimetype="application/x-ndjson")
 
@@ -1023,8 +1033,11 @@ SUMMARY_PROMPT = (
 )
 
 
-# One-time review tokens: token -> (expires_monotonic, summary). Only the local
-# bridge (mcp/peridot_mcp.py) releases one, after the user approved the dialog.
+# One-time review tokens: token -> (expires_monotonic, summary). The /invoke reply
+# already carries the summary (the bridge shows it in the approval dialog), so
+# the token does not hide anything from the bridge: privacy rests on the bridge
+# returning nothing to the remote caller until the user approves. Releasing the
+# token marks the review as used.
 _pending_reviews = {}
 _pending_lock = threading.Lock()
 REVIEW_TOKEN_TTL_S = 300
