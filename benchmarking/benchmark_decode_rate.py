@@ -36,6 +36,7 @@ import argparse
 import itertools
 import json
 import logging
+import os
 import statistics
 from datetime import datetime
 from pathlib import Path
@@ -204,7 +205,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Isolated decode-rate benchmark")
     parser.add_argument("--model", type=Path, default=config.MODEL_PATH)
     parser.add_argument("--n-ctx", type=int, default=config.CONTEXT_LENGTH)
-    parser.add_argument("--n-gpu-layers", type=int, default=config.GPU_LAYERS)
+    parser.add_argument("--n-gpu-layers", type=int, default=None,
+                        help="default: config.GPU_LAYERS, or sized for --model when it is another file")
     parser.add_argument("--max-tokens", type=int, default=128)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
@@ -215,6 +217,14 @@ def main() -> int:
     parser.add_argument("--ubatch", type=_csv(int), default=[256, 512, 1024])
     parser.add_argument("--threads", type=_csv(int), default=[config.THREADS])
     args = parser.parse_args()
+    if args.n_gpu_layers is None:
+        # config.GPU_LAYERS was sized for the active model; a different --model needs its own size
+        # (an active model missing on disk counts as 0 MB and gets 20 layers).
+        other = Path(args.model).resolve() != Path(config.MODEL_PATH).resolve()
+        args.n_gpu_layers = (config._calculate_gpu_layers(Path(args.model).stat().st_size // 2**20,
+                                                          config._TOTAL_VRAM_MB)
+                             if other and os.getenv("GPU_LAYERS") is None and Path(args.model).exists()
+                             else config.GPU_LAYERS)
 
     if args.sweep:
         return run_sweep(args, config)
