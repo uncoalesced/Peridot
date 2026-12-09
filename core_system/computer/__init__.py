@@ -16,7 +16,7 @@ v1.6.0 (this): scaffold only. Typed actions with strict validation
     and tool definitions + a handler (tools.py). OFF by default
     ("computer.enabled" is False) and NOT offered to the model:
     computer_tool_catalog() always returns [].
-v1.6.1-beta: Win32 backend. Screenshots via GDI/BitBlt or PIL.ImageGrab,
+Planned: Win32 backend. Screenshots via GDI/BitBlt or PIL.ImageGrab,
     input via SendInput through ctypes. Tools wired into the tool loop behind
     the setting (tools.tool_catalog + dispatch, the same hook pattern as
     FILE_TOOL_HANDLERS). Per-action approval UI ("computer.require_approval").
