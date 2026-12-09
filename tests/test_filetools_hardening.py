@@ -30,7 +30,8 @@ def _write(root, rel, content="x", **kw):
 
 
 @pytest.mark.parametrize("name", ["a.bat", "a.CMD", "a.ps1", "a.vbs", "a.js", "a.lnk", "a.exe",
-                                  "a.dll", "a.py", "a.SH", "a.msi", "a.reg"])
+                                  "a.dll", "a.py", "a.SH", "a.msi", "a.reg", "a.scf",
+                                  "a.settingcontent-ms", "a.cpl", "a.PIF", "a.mjs"])
 def test_dangerous_suffix_refused(rw, name):
     assert not _write(rw, name)["ok"]
     assert not (rw / name).exists()
