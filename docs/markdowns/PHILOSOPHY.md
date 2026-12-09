@@ -10,54 +10,43 @@
 
 Most AI today is built as a service. A query crosses continents to a centralized data center that burns power, bandwidth and hardware to process something your own machine could run. That is an engineering failure presented as a business model.
 
-You already own the CPU and the GPU, and you already pay the electricity bill. Most consumer AI ignores that hardware and sells you centralized inference, a permanent API dependency, telemetry, subscription lock-in and opaque execution, while your local compute sits idle. Peridot is the correction.
+You already own the CPU and the GPU, and you already pay the electricity bill. Most consumer AI ignores that hardware and sells you inference by subscription, with telemetry attached, while your own GPU sits idle. Peridot uses the GPU you have.
 
 ## Local execution
 
-Peridot runs entirely on your own silicon: no cloud inference, no remote orchestration, no hidden dependency chain. That gives you:
-
-- zero network latency
-- deterministic runtime behavior
-- full data privacy
-- offline operation
-- transparent execution
-- hardware-level sovereignty
+Peridot runs inference, retrieval and chat history on your own machine. Nothing is sent to a cloud model, so a prompt costs no network round trip, your documents never leave the disk, and the kernel keeps working with the network cable pulled.
 
 Local inference has been possible for years. What held it back was software built around dependency instead of efficiency.
 
 ## The user is sovereign
 
-Everything in Peridot follows from that, and the runtime is built to keep operator authority over the machine.
+The person at the keyboard decides what the machine does, and the runtime is built around that.
 
-**Zero telemetry.** The environment is air-gapped at the architectural level (`HF_HUB_OFFLINE=1`). Peridot does not phone home, transmit prompts, stream telemetry, synchronize hidden analytics or require cloud authorization.
+**Zero telemetry.** Peridot does not phone home, send prompts anywhere or need a cloud account. The main process runs with `HF_HUB_OFFLINE=1`. Only two things go online, and only when you ask: the model picker, which checks and downloads models from Hugging Face, and web search, which is off by default.
 
-**Cryptographic authorization.** No subsystem is trusted implicitly. Background processes and auxiliary modules cannot take hardware resources without explicit, authenticated handshakes. The system assumes all input is hostile until validated and denies privilege escalation by default.
+**Authorization.** Every server route except `/health` needs the 256-bit key the setup wizard generates. Plugins run only after you approve them, and an approval is tied to a hash of the plugin's files, so any edit revokes it. Background work such as Folding@home has to hand the GPU back before a prompt runs.
 
-**Mutable boundaries.** Peridot ships security defaults in `core_system/data/constitution.json` to protect the host. You may tighten them, loosen them, replace the constitution or remove the restrictions entirely. The kernel obeys the host operator, not a remote corporation, a cloud policy team or an external moderation layer.
+**Mutable boundaries.** Peridot ships security defaults in `core_system/data/constitution.json` to protect the host. You may tighten them, loosen them, replace the constitution or remove the restrictions entirely. The kernel follows its operator. No remote policy team or moderation layer sits above you.
 
 ## The economic argument
 
-Cloud AI companies depend on you believing that local inference is impractical, consumer hardware is insufficient and centralized inference is mandatory. That belief is useful to them and technically wrong. The result is API quotas, subscription fees, lock-in, telemetry harvesting and usage restrictions. Peridot rejects that model.
+Cloud AI companies do well when you believe that consumer hardware cannot run a useful model. That belief is wrong, and it is what keeps API quotas, subscription fees and usage restrictions in place.
 
 ## What local inference delivers
 
-An 8GB laptop GPU such as the RTX 5050 can run quantized models approaching GPT-3.5-class capability entirely offline. No data center and no external orchestration.
+An 8GB laptop GPU such as the RTX 5050 can run quantized models approaching GPT-3.5-class capability with no network connection.
 
-On the validated baseline, decode runs at 23.6 tokens/sec (see the [README](../../README.md#performance)), which is faster than human reading speed. At that point the bottleneck is software design, not inference.
+On the validated baseline, decode runs at 23.6 tokens/sec (see the [README](../../README.md#performance)), which is faster than people read. At that speed the bottleneck is software design, not inference.
 
-The Aether-Route architecture exists to protect VRAM. Semantic retrieval and context orchestration run on the CPU and in system RAM, so the GPU stays free for tensor execution, which keeps the system responsive and stable under tight VRAM limits.
+The Aether-Route architecture exists to protect VRAM. Semantic retrieval and context assembly run on the CPU and in system RAM, so the whole 8GB stays free for the model.
 
-The running cost is $0 a month: no API rent, no subscription, no mandatory cloud infrastructure.
+The running cost is $0 a month beyond your electricity.
 
 ## Distributed compute
 
-The future of AI is not one facility drawing the power of a city. It is distributed, local and operator-controlled. Thousands of local machines processing information independently are more resilient than a few centralized monopolies on hyperscale infrastructure. Personal GPUs should wake when needed, run locally and privately, release resources cleanly and stay under their owner's authority. We think that is practical systems engineering.
-
-The hardware exists, the models exist, and the infrastructure exists. Software built around sovereignty instead of dependency was the missing piece, and Peridot exists to fill that gap.
+We would rather see AI run on thousands of personal machines than in a few data centers that each draw as much power as a city. Many independent machines are harder to take down, price-gouge or surveil than a handful of hyperscale providers. A personal GPU should wake when it is needed, run privately, release its memory cleanly when it is done, and answer only to its owner. Peridot is our attempt at the software that makes that work.
 
 ## Final principle
-
-Modern AI increasingly normalizes surveillance, dependency, opacity and forced centralization. Peridot rejects that.
 
 ```text
 Your hardware.
