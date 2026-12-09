@@ -57,6 +57,8 @@ Safety, data integrity and correctness changes from commit 5c6cd36.
   - `strata-poly`: 42.5 tok/s decode, 815 tok/s on an 8K prompt, 2.3 GB of RAM.
   - Speculative decoding with the built-in MTP head made both engines slower.
   - `strata-poly` is 1.28x faster at decode, under the 1.3x needed to make it the default, so it stays an option you select.
+  - UD-Q2_K_XL is slower on both engines: 22.9 tok/s with `llama-server`, 26.5 with `strata-poly`.
+  - The default model, Qwen3.8-27B-UD-IQ1_S, runs at 22.8 tok/s in-process with all layers on the GPU.
 - `llama-server` gets the prompt Peridot already rendered through `/v1/completions`. Before, it went through `/v1/chat/completions` and was wrapped in a second chat template.
 - Model picker: Qwen4-35B-A3B ranks first from 4 GB of VRAM (experts split across VRAM, RAM and disk). Base, math, guard, reward, embedding and rerank models are dropped, as are repos from unknown quantizers, models older than 18 months and non-commercial licences (setting `models.allow_noncommercial`). Vetted models live in `core_system/data/model_pins.json`. AMD cards without a matching backend build get a CPU verdict instead of a false GPU fit.
 - Chat format comes from the GGUF's own chat template; Gemma, Phi and Granite turns are now written correctly.
@@ -77,10 +79,12 @@ Safety, data integrity and correctness changes from commit 5c6cd36.
 - SearXNG with agent-wire: the URL is passed through `WIRE_SEARXNG_URL`. Before, any SearXNG setting made every search fail.
 - Windows install (issue #62): CUDA wheels for Python 3.11, 3.12 and 3.13, and more `nvidia-smi` locations checked.
 - Model swap dropdown: fixed a `KeyError` crash in the popdown check.
+- Model downloads no longer fail when `HF_HUB_ENABLE_HF_TRANSFER=1` is set but the `hf_transfer` package is not installed.
+- `benchmark_decode_rate --model` sizes GPU layers for the model it is given. Before, it reused the active model's count, and when the active model was missing on disk that meant 20 layers (2.95 tok/s instead of 22.8 for IQ1_S).
 
 ### Testing
 
-- 903 passed, 3 skipped. `cargo test` in `rust/`: 18 passed.
+- 904 passed, 3 skipped. `cargo test` in `rust/`: 18 passed.
 - New tests for the `/invoke` tool list, CLI-argument handling, private-address refusal, the wire environment, starting without NVML, PANIC recovery, the slash rule, `/exit`, session handling, install-folder blocking and atomic writes. `tests/test_wire_runner.py` now runs on temporary settings and no longer changes the real install.
 
 ### Known limitations
