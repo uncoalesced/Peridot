@@ -126,6 +126,8 @@ def update(changes):
             raise ValueError(f"Unknown setting: {key}")
         if not _type_ok(key, value):
             raise ValueError(f"Setting {key} expects {type(DEFAULTS[key]).__name__}")
+    # shortcut: _lock is per process; the UI and the server writing at the same
+    # instant can lose one change. Add a file lock if settings writes get frequent.
     with _lock:
         data = dict(_load())
         data.update(changes)
