@@ -51,7 +51,12 @@ Safety, data integrity and correctness changes from commit 5c6cd36.
 - Hardware probe in one place (`core_system/hardware.py`): backend `cuda`, `rocm`, `vulkan` or `cpu`, free VRAM, free RAM and NVMe. Nothing raises when a driver or tool is missing.
 - Tier planner (`core_system/tiering/`): reads the GGUF tensor directory and puts each MoE expert in VRAM, RAM or on disk, then emits `llama-server` and `strata-poly` flags. Golden files in `tests/fixtures/tier/` (synthetic tensor lists until the Qwen4 numbers are measured).
 - Optional engines: `llama-server` (b13071, child process on 127.0.0.1) and `strata-poly`, both fetched on demand with sha256 pins and never bundled; a user-built basalt can be selected too. Setting `engine.selector`, default `auto`.
-- `strata-poly` install also fetches PolyStrata's own OpenAI front end (`terminal/` from the release's tag commit, sha256-pinned). On first load the model's tokenizer is extracted from its GGUF into `tools/strata-poly/tokenizers/<model>/`.
+- `strata-poly` install also fetches PolyStrata's own OpenAI front end (`terminal/` from the release's tag commit, sha256-pinned). On first load the model's tokenizer is extracted from its GGUF into `tools/strata-poly/tokenizers/<model>/`. PolyStrata's server has no `/v1/completions` or `/tokenize`, so Peridot's rendered ChatML prompt is sent as chat messages and token counts come from PolyStrata's own tokenizer.
+- Measured on an RTX 5050 Laptop (8 GB VRAM, 15 GB RAM, about 1 GB free) with Qwen4-35B-A3B UD-IQ2_XS:
+  - `llama-server` with the planner's flags: 33.2 tok/s decode, 451 tok/s on an 8K prompt, 6.5 GB of RAM.
+  - `strata-poly`: 42.5 tok/s decode, 815 tok/s on an 8K prompt, 2.3 GB of RAM.
+  - Speculative decoding with the built-in MTP head made both engines slower.
+  - `strata-poly` is 1.28x faster at decode, under the 1.3x needed to make it the default, so it stays an option you select.
 - `llama-server` gets the prompt Peridot already rendered through `/v1/completions`. Before, it went through `/v1/chat/completions` and was wrapped in a second chat template.
 - Model picker: Qwen4-35B-A3B ranks first from 4 GB of VRAM (experts split across VRAM, RAM and disk). Base, math, guard, reward, embedding and rerank models are dropped, as are repos from unknown quantizers, models older than 18 months and non-commercial licences (setting `models.allow_noncommercial`). Vetted models live in `core_system/data/model_pins.json`. AMD cards without a matching backend build get a CPU verdict instead of a false GPU fit.
 - Chat format comes from the GGUF's own chat template; Gemma, Phi and Granite turns are now written correctly.
@@ -75,15 +80,15 @@ Safety, data integrity and correctness changes from commit 5c6cd36.
 
 ### Testing
 
-- 902 passed, 3 skipped. `cargo test` in `rust/`: 18 passed.
+- 903 passed, 3 skipped. `cargo test` in `rust/`: 18 passed.
 - New tests for the `/invoke` tool list, CLI-argument handling, private-address refusal, the wire environment, starting without NVML, PANIC recovery, the slash rule, `/exit`, session handling, install-folder blocking and atomic writes. `tests/test_wire_runner.py` now runs on temporary settings and no longer changes the real install.
 
 ### Known limitations
 
 - Starting without NVML was tested with a simulated missing driver, not on a real Mac, AMD or Intel machine.
 - The vector index file itself is not written atomically yet; only its metadata is.
-- Expert tiering numbers are unmeasured. The tier fixtures are synthetic and the picker's MoE-tier speed factor (0.6) is a guess until the Qwen4 benchmarks run.
-- `strata-poly` chat runs through PolyStrata's Python front end on Peridot's venv (numpy 1.26, while PolyStrata pins 2.x); tested with its mock engine first.
+- The tier fixtures are synthetic. The picker's MoE-tier speed factor stays at 0.6: Qwen4 measured 0.30 (llama-server) and 0.39 (strata-poly), but the MoE-offload factor it ranks against (0.8) is still unmeasured. All numbers come from one machine with little free RAM.
+- `strata-poly` chat runs through PolyStrata's Python front end on Peridot's venv (numpy 1.26, while PolyStrata pins 2.x). Tested end to end with Qwen4 only. Assistant text pre-filled into the prompt, other than an empty `<think>` block, is dropped when the prompt is turned into messages.
 - `peridot-ctl probe` only sees NVIDIA GPUs; AMD and Intel machines still rely on the Python probe.
 
 ---
