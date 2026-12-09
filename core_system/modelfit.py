@@ -87,6 +87,8 @@ MOE_TIER = "MoeTier"  # experts split VRAM / RAM / disk (core_system.tiering); t
 PERFECT, GOOD, MARGINAL, TOO_TIGHT = "Perfect", "Good", "Marginal", "TooTight"
 LEVELS = [PERFECT, GOOD, MARGINAL, TOO_TIGHT]
 # shortcut: MOE_TIER 0.6 is a guess (NVMe-fed cold experts); replace with the B0 measured tok/s ratio.
+# B0 (2026-12-09, one box, RAM nearly full) measured 0.30 (llama-server) / 0.39 (strata-poly) for Qwen4
+# UD-IQ2_XS; not applied: MOE_OFFLOAD 0.8 is unmeasured, and lowering one side alone reorders picks on a guess.
 MODE_FACTOR = {GPU: 1.0, MOE_OFFLOAD: 0.8, MOE_TIER: 0.6, CPU_OFFLOAD: 0.5, CPU_ONLY: 0.3}
 TIER_LADDER = ["Q4_K_M", "IQ4_XS", "Q3_K_M"]
 RAM_RESERVE_GB = 1.5  # OS + embedder, as the tier planner
