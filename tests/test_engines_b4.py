@@ -71,22 +71,92 @@ def test_install_uses_verified_download_and_refuses_bad_hash(tmp_path, monkeypat
 
 
 def test_real_pins_are_the_requested_ones():
-    assert fe.PINS["strata-poly"]["files"][0][1] == "6d48242b2ca251f280530652bbd434c41aba64530e72db07faa653bbf57d762c"  # pragma: allowlist secret
+    strata = fe.PINS["strata-poly"]["files"]
+    assert strata[0][1] == "6d48242b2ca251f280530652bbd434c41aba64530e72db07faa653bbf57d762c"  # pragma: allowlist secret
+    # front end pinned at the engine release's tag commit, terminal/ only
+    assert fe._STRATA_SRC in strata[1][0] and strata[1][1][:8] == "832538d8" and strata[1][2] == "terminal/"
     assert [h[:8] for _, h in fe.PINS["llama-server"]["files"]] == ["c2e262e3", "c2bf4cc2"]
 
 
+def test_source_zip_unpacks_only_the_kept_folder(tmp_path):
+    z = tmp_path / "src.zip"
+    _zip(z, {"Repo-abc/README.md": b"r", "Repo-abc/engine/a.c": b"c",
+             "Repo-abc/terminal/serve/server.py": b"s", "Repo-abc/terminal/tools/t.py": b"t"})
+    dest = tmp_path / "out"
+    got = fe.safe_extract(z, dest, "terminal/")
+    assert sorted(got) == ["terminal/serve/server.py", "terminal/tools/t.py"]
+    assert (dest / "terminal" / "serve" / "server.py").read_bytes() == b"s"
+    assert not (dest / "engine").exists() and not (dest / "README.md").exists()
+    # traversal inside the wrapper is still refused, and nothing is written
+    _zip(z, {"Repo-abc/terminal/ok.py": b"1", "Repo-abc/terminal/../../evil.py": b"2"})
+    with pytest.raises(fe.EngineInstallError, match="unsafe"):
+        fe.safe_extract(z, tmp_path / "out2", "terminal/")
+    assert not (tmp_path / "out2").exists()
+    _zip(z, {"Repo-abc/engine/a.c": b"c"})
+    with pytest.raises(fe.EngineInstallError, match="no 'terminal/' folder"):
+        fe.safe_extract(z, tmp_path / "out3", "terminal/")
+
+
+def test_install_adds_the_front_end_from_a_source_zip(tmp_path, monkeypatch):
+    (tmp_path / "dl").mkdir()
+    sha_bin = _zip(tmp_path / "dl" / "engine.zip", {"strata-poly.exe": b"x"})
+    sha_src = _zip(tmp_path / "dl" / "PolyStrata-abc.zip", {"PolyStrata-abc/terminal/serve/server.py": b"s",
+                                                           "PolyStrata-abc/engine/big.c": b"c"})
+    monkeypatch.setattr(fe, "TOOLS", tmp_path / "tools")
+    monkeypatch.setattr(fe, "DOWNLOADS", tmp_path / "dl")
+    monkeypatch.setattr("core_system.modelfit.download", lambda *a, **k: pytest.fail("network used"))
+    monkeypatch.setattr(fe, "PINS", {"sp": {"dir": "sp", "files": [
+        ("https://x/engine.zip", sha_bin), ("https://x/archive/abc.zip", sha_src, "terminal/")]}})
+    dest = fe.install_engine("sp")
+    assert (dest / "strata-poly.exe").is_file() and (dest / "terminal" / "serve" / "server.py").is_file()
+    assert not (dest / "engine").exists()
+
+
 # --- strata-poly -------------------------------------------------------------------------------
+
+_FAKE_EXTRACTOR = """import pathlib, sys
+a = sys.argv
+if "BAD" in a[a.index("--gguf") + 1]:
+    sys.exit("not a gguf")
+out = pathlib.Path(a[a.index("--out") + 1]) / "tokenizer"
+out.mkdir(parents=True, exist_ok=True)
+calls = out.parent / "calls"
+calls.write_text(str(int(calls.read_text()) + 1 if calls.exists() else 1))
+(out / "vocab.json").write_text("{}")
+"""
+
 
 def _strata_home(tmp_path, monkeypatch, server=True):
     home = tmp_path / "sp"
     home.mkdir()
     (home / strata_poly._EXE).write_bytes(b"x")
-    (home / "tokenizer").mkdir()
     if server:
         (home / "terminal" / "serve").mkdir(parents=True)
         (home / "terminal" / "serve" / "server.py").write_text("")
+        (home / "terminal" / "tools").mkdir()
+        (home / "terminal" / "tools" / "strata_tokenizer.py").write_text(_FAKE_EXTRACTOR)
     monkeypatch.setenv("STRATA_POLY_HOME", str(home))
     return home
+
+
+def test_tokenizer_extracted_once_per_model_and_failure_is_clear(tmp_path, monkeypatch):
+    home = _strata_home(tmp_path, monkeypatch)
+    model = tmp_path / "Qwen4 A.gguf"
+    model.write_bytes(b"x")
+    tok = strata_poly.ensure_tokenizer(model)
+    assert tok == home / "tokenizers" / "Qwen4_A" / "tokenizer" and (tok / "vocab.json").is_file()
+    assert strata_poly.ensure_tokenizer(model) == tok
+    assert (tok.parent / "calls").read_text() == "1"  # second load reuses it
+    other = tmp_path / "Other.gguf"
+    other.write_bytes(b"x")
+    assert strata_poly.ensure_tokenizer(other) != tok  # never another model's tokenizer
+    bad = tmp_path / "BAD.gguf"
+    bad.write_bytes(b"x")
+    with pytest.raises(ProviderLoadError, match="tokenizer extraction failed.*not a gguf"):
+        strata_poly.ensure_tokenizer(bad)
+    monkeypatch.setenv("STRATA_POLY_TOKENIZER", str(tmp_path / "empty"))
+    with pytest.raises(ProviderLoadError, match="incomplete"):
+        strata_poly.ensure_tokenizer(model)
 
 
 def test_missing_binary_gives_clear_message(tmp_path, monkeypatch):
