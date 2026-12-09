@@ -107,7 +107,7 @@ class EphemeralCache:
             self._next_id += 1
             self.index.add_with_ids(emb, [cache_id])
             self._entries[cache_id] = (query, response, key, emb)
-        ghost.info(f"CACHE_WRITE | L1_Ephemeral | Query: {query[:64]}...")
+        ghost.info(f"CACHE_WRITE | L1_Ephemeral | {len(query)} chars")  # never the text: the log is plaintext
 
     def search(self, query: str, model: str = "", system_hash: str = "") -> Optional[str]:
         """Cached response if score >= threshold for the same model/date/system prompt."""
@@ -123,9 +123,9 @@ class EphemeralCache:
             best_score = 1.0 / (1.0 + float(distances[0]))
             if best_score >= self.threshold and ids[0] in self._entries:
                 self._entries.move_to_end(ids[0])  # mark as recently used
-                ghost.info(f"CACHE_HIT | L1_Ephemeral | Score: {best_score:.3f} | Query: {query[:64]}...")
+                ghost.info(f"CACHE_HIT | L1_Ephemeral | Score: {best_score:.3f}")
                 return self._entries[ids[0]][1]
-        ghost.info(f"CACHE_MISS | L1_Ephemeral | Score: {best_score:.3f} | Query: {query[:64]}...")
+        ghost.info(f"CACHE_MISS | L1_Ephemeral | Score: {best_score:.3f}")
         return None
 
     def clear(self) -> None:
