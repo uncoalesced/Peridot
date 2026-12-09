@@ -7,7 +7,7 @@
 
 """Model-facing computer tools and their handler.
 
-Not wired into the tool loop in v1.6.0. The single v1.6.1-beta integration
+Not wired into the tool loop (v1.6.1 included). The single planned integration
 point is core_system/extensions/tools.py: tool_catalog() extends its list with
 computer_tool_catalog(), and dispatch routes names in COMPUTER_TOOL_NAMES to
 handle(name, arguments, context), the same hook pattern as FILE_TOOL_HANDLERS.
