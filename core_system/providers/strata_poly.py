@@ -151,6 +151,35 @@ def translate_flags(flags: list[str], profile: Path | None) -> tuple[list[str], 
     return out, family
 
 
+_TURN = re.compile(r"<\|im_start\|>(system|user|assistant|tool)\n(.*?)<\|im_end\|>\n?", re.S)
+
+
+def chatml_to_messages(prompt: str) -> tuple[list[dict], bool | None]:
+    """Peridot renders ChatML itself; PolyStrata's server has no raw /v1/completions, only messages.
+
+    Returns (messages, thinking): thinking is False for an empty `<think></think>` seed after the
+    open assistant turn, True for an open `<think>`, None when the prompt says nothing.
+    shortcut: any other text the seed pre-fills into the assistant turn is dropped; upgrade if a
+    builder ever relies on a partial answer.
+    """
+    msgs, end = [], 0
+    for m in _TURN.finditer(prompt):
+        msgs.append({"role": m.group(1), "content": m.group(2)})
+        end = m.end()
+    if not msgs:
+        return [{"role": "user", "content": prompt}], None
+    seed = prompt[end:]
+    if not seed.startswith("<|im_start|>assistant\n"):
+        return msgs, None
+    seed = seed[len("<|im_start|>assistant\n"):]
+    if "<think>" not in seed:
+        return msgs, None
+    after = seed.split("<think>", 1)[1]
+    if "</think>" in after:
+        return msgs, False if not after.split("</think>", 1)[0].strip() else None
+    return msgs, True
+
+
 class StrataPolyProvider(LlamaServerProvider):
     """strata-poly behind PolyStrata's OpenAI server, supervised like llama-server."""
 
@@ -161,6 +190,28 @@ class StrataPolyProvider(LlamaServerProvider):
         super().__init__(model_path, flags=flags, n_ctx=n_ctx, startup_timeout=startup_timeout, **kw)
         self.family = family
         self._cfg: Path | None = None
+        self._tok = None
+
+    def tokenize(self, text: str) -> list[int]:
+        """Local: PolyStrata's server has no /tokenize. Same BPE the engine uses (the model's own folder)."""
+        if self._tok is None:
+            tools = str(server_path().parents[1] / "tools")
+            if tools not in sys.path:
+                sys.path.insert(0, tools)
+            try:
+                from strata_tokenizer import Tokenizer
+            except ImportError as e:
+                raise ProviderLoadError(f"strata-poly tokenizer module missing under {tools}: {e}") from e
+            self._tok = Tokenizer.from_dir(ensure_tokenizer(self.model_path))
+        return list(self._tok.encode(text))
+
+    def build_payload(self, prompt: str, **params) -> dict:
+        if not params.get("messages"):
+            msgs, thinking = chatml_to_messages(prompt)
+            params = {**params, "messages": msgs}
+            if thinking is False and params.get("reasoning_effort") is None:
+                params["reasoning_effort"] = "off"  # parent maps it to enable_thinking=false
+        return super().build_payload(prompt, **params)
 
     @property
     def profile_path(self) -> Path:
