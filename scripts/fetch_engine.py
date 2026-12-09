@@ -30,13 +30,19 @@ DOWNLOADS = TOOLS / "downloads"
 MAX_UNPACKED = 6 * 1024 ** 3  # zip-bomb ceiling over all members
 
 _LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13071/"
-# name -> {dir, files: [(url, sha256)]}; archives are flat (no wrapper folder) and unpack into tools/<dir>/.
+_STRATA_SRC = "461eeedf3863208539302fe731624cfc2dbfd16e"  # v0.2.20-poly.12 tag commit  # pragma: allowlist secret
+# name -> {dir, files: [(url, sha256[, keep])]}; release archives are flat and unpack into tools/<dir>/.
+# With `keep`, the archive is a GitHub source zip: its wrapper folder is dropped and only `keep` is unpacked.
 PINS = {
     "strata-poly": {
         "dir": "strata-poly",
         "files": [("https://github.com/simplexai-labs/PolyStrata/releases/download/v0.2.20-poly.12/"
                    "strata-poly-windows-x64-7c16e2d38bef8f3b.zip",
-                   "6d48242b2ca251f280530652bbd434c41aba64530e72db07faa653bbf57d762c")],  # pragma: allowlist secret (sha256 pin)
+                   "6d48242b2ca251f280530652bbd434c41aba64530e72db07faa653bbf57d762c"),  # pragma: allowlist secret (sha256 pin)
+                  # the OpenAI front end (terminal/serve/server.py) that drives `strata-poly --serve`
+                  (f"https://github.com/simplexai-labs/PolyStrata/archive/{_STRATA_SRC}.zip",
+                   "832538d8f8a5716c7d7e37bcc245e351c135cce98b5b186f78bede6712a12d52",  # pragma: allowlist secret (sha256 pin)
+                   "terminal/")],
     },
     "llama-server": {
         "dir": "llama-server",
@@ -66,28 +72,51 @@ def verify(path: Path, sha256: str) -> None:
         raise EngineInstallError(f"{path.name}: sha256 mismatch (expected {sha256[:12]}..., got {got[:12]}...); refusing to use it.")
 
 
-def safe_extract(archive: Path, dest: Path) -> list[str]:
-    """Unzip into dest after checking every member; nothing is written if any member is unsafe."""
+def _unsafe(name: str) -> bool:
+    parts = PurePosixPath(name.replace("\\", "/")).parts
+    return (not name or PureWindowsPath(name).is_absolute() or PurePosixPath(name).is_absolute()
+            or ".." in parts or (bool(parts) and ":" in parts[0]))
+
+
+def safe_extract(archive: Path, dest: Path, keep: str | None = None) -> list[str]:
+    """Unzip into dest after checking every member; nothing is written if any member is unsafe.
+
+    keep: a source zip's wrapper folder is dropped and only members under `keep` (e.g. "terminal/") are written.
+    """
     with zipfile.ZipFile(archive) as z:
         infos = z.infolist()
-        total = 0
         for i in infos:
-            name = i.filename
-            parts = PurePosixPath(name.replace("\\", "/")).parts
-            if (not name or PureWindowsPath(name).is_absolute() or PurePosixPath(name).is_absolute()
-                    or ".." in parts or (parts and ":" in parts[0])):
-                raise EngineInstallError(f"{archive.name}: unsafe member path {name!r}; refusing to unpack.")
-            total += i.file_size
+            if _unsafe(i.filename):
+                raise EngineInstallError(f"{archive.name}: unsafe member path {i.filename!r}; refusing to unpack.")
+        if keep:
+            picked = []
+            for i in infos:
+                rel = i.filename.replace("\\", "/").split("/", 1)[1] if "/" in i.filename.replace("\\", "/") else ""
+                if rel.startswith(keep) and not i.is_dir():
+                    picked.append((i, rel))
+            if not picked:
+                raise EngineInstallError(f"{archive.name}: no {keep!r} folder inside; refusing to use it.")
+        else:
+            picked = [(i, i.filename) for i in infos]
+        total = sum(i.file_size for i, _ in picked)
         if total > MAX_UNPACKED:
             raise EngineInstallError(f"{archive.name}: unpacks to {total >> 20} MiB, over the safety limit.")
         dest.mkdir(parents=True, exist_ok=True)
         root = dest.resolve()
-        for i in infos:
-            target = (dest / i.filename).resolve()
+        for _, rel in picked:
+            target = (dest / rel).resolve()
             if root != target and root not in target.parents:  # belt and braces after the checks above
-                raise EngineInstallError(f"{archive.name}: member {i.filename!r} escapes the target folder.")
-        z.extractall(dest)
-        return [i.filename for i in infos if not i.is_dir()]
+                raise EngineInstallError(f"{archive.name}: member {rel!r} escapes the target folder.")
+        if not keep:
+            z.extractall(dest)
+        else:
+            for i, rel in picked:
+                target = dest / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(i) as src, open(target, "wb") as out:
+                    for chunk in iter(lambda: src.read(1 << 20), b""):
+                        out.write(chunk)
+        return [rel for i, rel in picked if not i.is_dir()]
 
 
 def install_engine(name: str, progress=None, cancel=None) -> Path:
@@ -103,8 +132,9 @@ def install_engine(name: str, progress=None, cancel=None) -> Path:
 
     dest = TOOLS / pin["dir"]
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
-    for url, sha in pin["files"]:
-        zpath = DOWNLOADS / url.rsplit("/", 1)[1]
+    for url, sha, *keep in pin["files"]:
+        zname = url.rsplit("/", 1)[1]
+        zpath = DOWNLOADS / (f"PolyStrata-{zname}" if keep else zname)  # a bare <commit>.zip says nothing
         if zpath.exists():
             say(f"{name}: verifying {zpath.name}")
             verify(zpath, sha)
@@ -120,7 +150,7 @@ def install_engine(name: str, progress=None, cancel=None) -> Path:
             except Exception as e:  # network, size or hash failure: no half-trusted file is left behind
                 raise EngineInstallError(f"{name}: download failed: {e}") from e
         say(f"{name}: unpacking {zpath.name}")
-        safe_extract(zpath, dest)
+        safe_extract(zpath, dest, keep[0] if keep else None)
     say(f"{name}: installed in {dest}")
     return dest
 
