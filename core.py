@@ -6,7 +6,6 @@
 # Engineered by uncoalesced.
 # -----------------------------------------------------------------------------
 
-import inspect
 import json
 import requests
 import sys
@@ -177,7 +176,7 @@ class PeridotCore:
 
     def create_new_session(self, title: str = "New Session") -> str:
         self.current_session_id = self.chat_ledger.create_session(title)
-        self.logger.info(f"Created new session: {self.current_session_id[:8]} - {title}", source="CORE")
+        self.logger.info(f"Created new session: {self.current_session_id[:8]}", source="CORE")
         return self.current_session_id
 
     def switch_session(self, session_id: str) -> bool:
@@ -330,17 +329,9 @@ class PeridotCore:
         return response
 
     def _store_answer(self, body, reasoning="", sid=None):
-        """Ledger write; the reasoning goes along only if this ledger accepts it."""
-        sid = sid or self.current_session_id
-        add = self.chat_ledger.add_message
-        try:
-            takes_reasoning = "reasoning" in inspect.signature(add).parameters
-        except (TypeError, ValueError):
-            takes_reasoning = False
-        if reasoning and takes_reasoning:
-            add(sid, "assistant", body, reasoning=reasoning)
-        else:
-            add(sid, "assistant", body)
+        """Ledger write, with the reasoning when there is any."""
+        self.chat_ledger.add_message(sid or self.current_session_id, "assistant", body,
+                                     **({"reasoning": reasoning} if reasoning else {}))
 
     def _autotitle_session(self, user_text):
         """Name a session after its first real prompt instead of 'New Session'."""
