@@ -6,7 +6,7 @@ All notable changes to the Peridot Sovereign Kernel are documented in this file.
 
 ---
 
-## [1.6.1b0] - Unreleased
+## [1.6.1] - Unreleased
 
 Release Summary: Delegated jobs stay private, Peridot starts on machines without an NVIDIA GPU, and commands now need a leading slash.
 
