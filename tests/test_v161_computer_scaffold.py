@@ -162,7 +162,7 @@ def test_null_backend_raises():
     b = get_backend()
     assert isinstance(b, NullBackend) and not b.available
     for call in (b.screen_size, b.screenshot, lambda: b.perform(Click(1, 1))):
-        with pytest.raises(ComputerUnavailable, match="v1.6.1-beta"):
+        with pytest.raises(ComputerUnavailable, match="not implemented yet"):
             call()
 
 
