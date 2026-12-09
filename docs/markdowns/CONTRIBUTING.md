@@ -6,7 +6,7 @@
 
 </div>
 
-Peridot is an open-source local AI kernel. It runs fully local and air-gapped, with no hidden telemetry, remote inference or centralized dependency. We welcome contributions in local AI infrastructure, VRAM optimization, inference acceleration, security engineering and systems architecture, as long as they follow the directives below. For what the project is and how to install it, see the [README](../../README.md); for the reasoning behind the directives, see [`PHILOSOPHY.md`](PHILOSOPHY.md). Use of AI tooling is covered in the [code of conduct](CODE_OF_CONDUCT.md).
+Peridot is an open-source local AI kernel. Inference runs on the user's machine, nothing is sent to a cloud model, and there is no telemetry. We welcome contributions in local AI infrastructure, VRAM optimization, inference acceleration, security engineering and systems architecture, as long as they follow the directives below. For what the project is and how to install it, see the [README](../../README.md); for the reasoning behind the directives, see [`PHILOSOPHY.md`](PHILOSOPHY.md). Use of AI tooling is covered in the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Directives
 
@@ -132,7 +132,7 @@ misc changes
 
 ### Pull requests
 
-Say what the PR accomplishes, concisely and precisely. Describe its effect on VRAM usage, inference speed, memory pressure, telemetry behavior, runtime stability and security boundaries. State what you tested on: hardware, operating system, inference backend and any relevant runtime conditions. For example:
+Say in a few sentences what the PR does. Describe its effect on VRAM usage, inference speed, memory pressure, telemetry behavior, runtime stability and security boundaries. State what you tested on: hardware, operating system, inference backend and any relevant runtime conditions. For example:
 
 ```text
 Validated on RTX 5050 Laptop GPU
@@ -144,11 +144,7 @@ Llama-3-8B Q4_K_M
 
 ## Review
 
-We review pull requests for adherence to the directives above, security, runtime stability, preservation of the VRAM state machine, code clarity, Pythonic efficiency, auditability and deterministic behavior. A PR may be rejected if it weakens transparency, adds unnecessary abstraction, damages stability, reduces operator control or compromises local-first execution.
-
-We prefer transparency, performance, security and deterministic local execution over hype-driven architecture, unnecessary frameworks, opaque automation, dependency bloat and cloud convenience. The project is built for operators, not consumers.
-
-Peridot is not meant to become another surveillance platform wearing an AI interface. Every contribution should serve this: your hardware, your model, your authority.
+We check each pull request against the directives above, then for security, runtime stability, the VRAM state machine and readable code. We will turn a PR down if it adds a framework or abstraction the change does not need, makes behavior harder to audit, or takes a decision away from the person running the machine. Given a choice between a convenient cloud dependency and more local code, we take the local code.
 
 <div align="center">
 
