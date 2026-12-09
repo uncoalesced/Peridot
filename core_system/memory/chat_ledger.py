@@ -36,6 +36,8 @@ def _drop_empty_assistant_turns(messages: List[Dict[str, Any]]) -> List[Dict[str
     """
     cleaned: List[Dict[str, Any]] = []
     for msg in messages:
+        if msg.get("role") == "user" and cleaned and cleaned[-1].get("role") == "user":
+            cleaned.pop()  # a turn that got no reply (busy, error): keep only the later ask
         if msg.get("role") == "assistant":
             _analysis, body = parse_kernel_response(msg.get("content", ""))
             # Also drops tool-markup-only, bare tool JSON and "Let me look
@@ -147,7 +149,7 @@ class ChatLedger:
             conn.commit()
         if ghost:
             try:
-                ghost.info(f"CHAT_LEDGER | Created session {session_id[:8]}: {title}")
+                ghost.info(f"CHAT_LEDGER | Created session {session_id[:8]}")  # titles quote the user
             except Exception:
                 pass
         return session_id
