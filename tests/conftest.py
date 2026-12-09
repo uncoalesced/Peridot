@@ -12,8 +12,32 @@ another to establish.
 """
 
 import os
+import shutil
+import tempfile
+from pathlib import Path
 
 import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def pytest_configure(config):
+    """Keep test scratch on the repo's drive, not the system temp folder.
+
+    Default %TEMP% is on C:, and pytest keeps three runs of tmp_path trees there (30 GB seen).
+    basetemp is wiped by pytest at the start of each run, so it cannot pile up.
+    PERIDOT_TEST_TMP moves it elsewhere (e.g. another drive).
+    """
+    # beside the repo, not in it: file tools refuse writes inside the install folder
+    base = Path(os.environ.get("PERIDOT_TEST_TMP") or ROOT.parent / f"{ROOT.name}-test-tmp")
+    if not config.option.basetemp:
+        config.option.basetemp = str(base / "run")
+    other = base / "tmp"  # tempfile.* users in the code under test; emptied each run like basetemp
+    shutil.rmtree(other, ignore_errors=True)
+    other.mkdir(parents=True, exist_ok=True)
+    for var in ("TMP", "TEMP", "TMPDIR"):
+        os.environ[var] = str(other)
+    tempfile.tempdir = str(other)
 
 
 @pytest.fixture(autouse=True, scope="session")
