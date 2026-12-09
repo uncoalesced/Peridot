@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "peridot-local"
-version = "1.6.1b0"
+version = "1.6.1"
 description = "A sovereign local kernel with dynamic hardware scaling."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"  # numpy 1.26.4 has no cp313 wheel
