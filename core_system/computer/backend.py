@@ -52,7 +52,7 @@ class ComputerBackend(ABC):
 
 class NullBackend(ComputerBackend):
     name = "null"
-    MESSAGE = "Computer use backend not implemented yet (planned for v1.6.1-beta)"
+    MESSAGE = "Computer use backend not implemented yet"
 
     def screen_size(self):
         raise ComputerUnavailable(self.MESSAGE)
@@ -67,8 +67,8 @@ class NullBackend(ComputerBackend):
 def get_backend() -> ComputerBackend:
     """The backend for this platform.
 
-    Always NullBackend in v1.6.0. Planned: v1.6.1-beta a Win32 backend
-    (GDI/BitBlt or PIL.ImageGrab capture, ctypes SendInput); v1.6.1 Linux X11
+    Always NullBackend (v1.6.1 included). Planned: a Win32 backend
+    (GDI/BitBlt or PIL.ImageGrab capture, ctypes SendInput), then Linux X11
     and Wayland (xdg-desktop-portal) backends. Platform modules get imported
     here, lazily, so importing core_system.computer never touches them.
     """
