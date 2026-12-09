@@ -118,3 +118,13 @@ def test_reclaim_is_a_noop_on_a_clean_ledger(ledger):
     ChatLedger()  # second open must not touch anything
 
     assert _message_count(ledger) == 1
+
+
+def test_unanswered_user_turn_is_not_replayed(ledger):
+    """A turn that got no reply (engine busy, error) must not put two user turns in a row."""
+    sid = ledger.create_session()
+    ledger.add_message(sid, "user", "first try")
+    ledger.add_message(sid, "user", "second try")
+    ledger.add_message(sid, "assistant", "An answer.")
+    roles = [(m["role"], m["content"]) for m in ledger.get_history(sid)]
+    assert roles == [("user", "second try"), ("assistant", "An answer.")]
