@@ -1713,15 +1713,16 @@ class PeridotUI:
             src = Path(registry.__file__).parent / "bundled" / "web_search"
             dst = registry.EXTENSIONS_DIR / "plugins" / "web_search"
             try:
-                if not dst.exists():
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+                # Overwrite: an older copy keeps running without later fixes. The
+                # pinned hash then differs, so the user re-approves the new code.
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
                 snap = self._extensions_snapshot(force=True)
             except Exception as e:
                 self.display_system_message(f"EXTENSIONS | Install failed: {e}")
                 return
             self.display_system_message(
-                "EXTENSIONS | web_search installed (not yet approved). Select it and click APPROVE.")
+                "EXTENSIONS | web_search installed or updated (needs approval). Select it and click APPROVE.")
             self.ui_call(self._apply_extensions, snap)
         threading.Thread(target=task, daemon=True).start()
 
