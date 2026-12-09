@@ -15,7 +15,7 @@
 # Renaming it fixes the build. Run it directly:  python install_wizard.py
 
 """
-PERIDOT SETUP WIZARD v1.6.1-beta
+PERIDOT SETUP WIZARD v1.6.1
 Hardware detection, model selection, engine build, and first-run configuration.
 Supports NVIDIA GPUs and CPU-only fallback.
 
@@ -63,7 +63,7 @@ def print_banner():
 ██║     ███████╗██║  ██║██║██████╔╝╚██████╔╝   ██║   
 ╚═╝     ╚══════╝╚═╝  ╚═╝╚═╝╚═════╝  ╚═════╝    ╚═╝   
 {Colors.ENDC}
-{Colors.GREEN}     SETUP WIZARD v1.6.1-beta [AGENTIC] - SOVEREIGN LOCAL AI KERNEL{Colors.ENDC}
+{Colors.GREEN}     SETUP WIZARD v1.6.1 [AGENTIC] - SOVEREIGN LOCAL AI KERNEL{Colors.ENDC}
 {Colors.CYAN}{'='*70}{Colors.ENDC}
 
 {Colors.YELLOW}Engineered by uncoalesced{Colors.ENDC}
