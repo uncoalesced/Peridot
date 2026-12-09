@@ -8,7 +8,7 @@
 
 ## Purpose
 
-Peridot is a local AI kernel built around operator control, transparent execution, hardware ownership and auditable behavior. This repository is for people who believe intelligence should stay under the direct control of the user. Taking part means being professional, technically honest, and respectful of other contributors and operators.
+Peridot is a local AI kernel whose owner decides what runs on it and can audit what it did. This repository is for people who think that is how AI should work. Taking part means being professional, technically honest, and respectful of other contributors and operators.
 
 The principle behind every rule here:
 
@@ -64,7 +64,7 @@ Do not publish active exploits that target users before a fix is available. [`SE
 
 ## Enforcement
 
-Maintainers may reject contributions, remove discussions, revoke collaboration access, block malicious actors, remove deceptive benchmark submissions and permanently ban hostile participants when behavior is malicious, deceptive, destructive, abusive or intentionally destabilizing. Enforcement decisions put ecosystem integrity, contributor safety, technical trustworthiness and operational security ahead of visibility or contributor status.
+Maintainers may reject contributions, remove discussions or deceptive benchmark submissions, revoke collaboration access, and permanently ban participants whose behavior is malicious, deceptive or abusive. How long someone has contributed, or how visible they are, does not exempt them.
 
 Peridot is not a sanitized corporate discussion space. Strong technical disagreement, direct criticism and architectural disputes are acceptable, and evidence-driven argument is encouraged. Bad-faith hostility, deception, harassment, ideological spam, performative outrage and malicious disruption are not.
 
