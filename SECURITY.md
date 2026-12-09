@@ -2,7 +2,7 @@
 
 # PERIDOT KERNEL | SECURITY POLICY
 
-### Threat Model & Defense Architecture — v1.6.1b0
+### Threat Model & Defense Architecture — v1.6.1
 
 </div>
 
@@ -68,7 +68,7 @@ Include reproduction steps, the affected subsystem, proof-of-concept details and
 
 <div align="center">
 
-`PERIDOT SECURITY POLICY` · `v1.6.1b0`
+`PERIDOT SECURITY POLICY` · `v1.6.1`
 
 **Engineered by uncoalesced**
 
