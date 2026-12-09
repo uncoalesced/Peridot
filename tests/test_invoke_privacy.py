@@ -58,6 +58,9 @@ def test_review_mode_holds_result_behind_one_time_token(srv):
     srv.llm = ScriptedLLM(ANSWER, SUMMARY)
     data = body(srv.invoke())
     assert "answer" not in data and data["status"] == "pending_review"
+    # The bridge needs the summary for its approval dialog, so it arrives now; the
+    # privacy gate is the bridge returning nothing before approval (test below).
+    assert data["summary"] == "The balance looks healthy."
     token = data["token"]
 
     srv.request.headers = {}  # release needs auth
