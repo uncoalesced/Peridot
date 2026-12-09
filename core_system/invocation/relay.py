@@ -256,9 +256,20 @@ def acquire_lock(lock_file=LOCK_FILE, alive_fn=pid_alive):
     """Single-instance lock: storage/relay.lock holds the owner's pid."""
     lock_file = Path(lock_file)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
+    # pid goes into a private temp file first, then os.link puts it in place in one
+    # step: a reader never sees an empty lock file and mistakes it for a stale one.
+    tmp = lock_file.with_name(f"{lock_file.name}.{os.getpid()}.tmp")
+    tmp.write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        return _link_lock(tmp, lock_file, alive_fn)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _link_lock(tmp, lock_file, alive_fn):
     for _ in range(2):
         try:
-            fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.link(tmp, lock_file)
         except FileExistsError:
             pid = _lock_holder(lock_file)
             if pid is not None and pid != os.getpid() and alive_fn(pid):
@@ -267,8 +278,6 @@ def acquire_lock(lock_file=LOCK_FILE, alive_fn=pid_alive):
             # both need a crashed predecessor first, and the loser exits on retry.
             lock_file.unlink(missing_ok=True)
             continue
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
         return True
     return False
 
