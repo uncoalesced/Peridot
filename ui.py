@@ -914,7 +914,7 @@ class PeridotUI:
         links = [
             ("Report Bugs", "https://github.com/uncoalesced/Peridot/issues"),
             ("About Peridot", "https://github.com/uncoalesced/Peridot/wiki/The-Sovereign-Directive"),
-            ("Contribute", "https://github.com/uncoalesced/Peridot/blob/main/CONTRIBUTING.md")
+            ("Contribute", "https://github.com/uncoalesced/Peridot/blob/main/docs/markdowns/CONTRIBUTING.md")
         ]
 
         for text, url in links:
