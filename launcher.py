@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -----------------------------------------------------------------------------
-# PERIDOT SOVEREIGN KERNEL v1.6.1-beta | IGNITION LAUNCHER
+# PERIDOT SOVEREIGN KERNEL v1.6.1 | IGNITION LAUNCHER
 # Copyright (C) 2026 uncoalesced
 # 
 # Licensed under the MIT License.
@@ -19,24 +19,42 @@ from core_system.envfile import load_env
 # 1. ENVIRONMENT BOOTSTRAP
 load_env(Path(__file__).parent / ".env")
 
-from config import SERVER_HOST, SERVER_PORT, LOG_PATH, STORAGE_PATH
+from config import LOG_PATH, STORAGE_PATH, server_url
 
 # The engine's pid. The launcher writes its own child here; the UI overwrites
 # it when a model swap restarts the engine (ui.spawn_server), so cleanup can
 # still find a server this process never spawned.
 SERVER_PID_FILE = STORAGE_PATH / "server.pid"
 
+ROOT = Path(__file__).resolve().parent
+
+
+def engine_answering(url, timeout=2):
+    """True if anything (even 503 'booting') answers /health at url."""
+    try:
+        requests.get(url, timeout=timeout)
+        return True
+    except requests.exceptions.RequestException:
+        return False
+
+
 def kill_proc_tree(pid, including_parent=True):
     """Sovereign protocol to forcibly terminate all child threads."""
     try:
         parent = psutil.Process(pid)
         children = parent.children(recursive=True)
-        for child in children:
-            child.kill()
-        if including_parent:
-            parent.kill()
     except psutil.NoSuchProcess:
-        pass
+        return
+    for child in children:
+        try:
+            child.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass  # one stubborn child must not spare the rest
+    if including_parent:
+        try:
+            parent.kill()
+        except psutil.NoSuchProcess:
+            pass
 
 def kill_pidfile_server(pid_file=SERVER_PID_FILE):
     """Kill the engine recorded in pid_file, then remove the file.
@@ -63,30 +81,36 @@ def kill_pidfile_server(pid_file=SERVER_PID_FILE):
 
 def main():
     print("==================================================")
-    print("  PERIDOT SOVEREIGN KERNEL v1.6.1-beta | INITIATING BOOT ")
+    print("  PERIDOT SOVEREIGN KERNEL v1.6.1 | INITIATING BOOT ")
     print("==================================================")
 
     custom_env = os.environ.copy()
+    health_url = server_url("/health")
+
+    # A second launch must never spawn a second engine (VRAM + port clash).
+    if engine_answering(health_url):
+        print(">> Peridot engine already running; not starting another.")
+        print(">> Close the running Peridot window (or its launcher) before launching again.")
+        return
 
     print(">> [1/2] Igniting Neural Engine (server.py)...")
-    server_cmd = [sys.executable, "server.py"]
-    
+    server_cmd = [sys.executable, str(ROOT / "server.py")]
+
     try:
         LOG_PATH.mkdir(parents=True, exist_ok=True)
         server_log_path = LOG_PATH / "server.log"
-        
-        server_log = open(server_log_path, "w") 
-        server_process = subprocess.Popen(
-            server_cmd, cwd=os.getcwd(), stdout=server_log, stderr=subprocess.STDOUT, env=custom_env
-        )
+
+        with open(server_log_path, "a") as server_log:  # the child keeps its own handle
+            server_process = subprocess.Popen(
+                server_cmd, cwd=str(ROOT), stdout=server_log, stderr=subprocess.STDOUT, env=custom_env
+            )
         SERVER_PID_FILE.write_text(str(server_process.pid))
     except Exception as e:
         print(f"[FATAL] Inference server failed to start: {e}")
         sys.exit(1)
 
     print(">> [WAIT] Allocating VRAM and verifying API health...")
-    health_url = f"http://{SERVER_HOST}:{SERVER_PORT}/health"
-    
+
     server_ready = False
     
     for _ in range(120):
@@ -124,7 +148,7 @@ def main():
 
     print(">> [2/2] Launching Interface (main.py)...")
     try:
-        subprocess.run([sys.executable, "main.py"], check=True, env=custom_env)
+        subprocess.run([sys.executable, str(ROOT / "main.py")], cwd=str(ROOT), check=True, env=custom_env)
     except KeyboardInterrupt:
         pass
     except Exception as e:

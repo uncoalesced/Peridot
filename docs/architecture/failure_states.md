@@ -1,11 +1,10 @@
-# Peridot Sovereign Kernel - Failure State Diagrams
-> Engineered by uncoalesced
+# Failure state diagrams
 
-This document provides visual documentation of how the Peridot kernel intercepts low-level failures through its asynchronous event queue and Finite State Machine (FSM). The diagrams use Mermaid.js syntax for state visualization.
+These Mermaid diagrams show how the kernel catches low-level failures through its asynchronous event queue and finite state machine (FSM).
 
 ## VRAM Watchdog Panic & Recovery
 
-The VRAM watchdog daemon monitors GPU memory usage and triggers a kernel panic when critical thresholds are exceeded outside of allowed states (INFERENCE or FAH_ACTIVE). This diagram shows the normal flow and the failure divergence.
+The VRAM watchdog thread panics the kernel when VRAM passes the critical threshold outside `INFERENCE` and `FAH_ACTIVE`. The diagram shows the normal flow and where failures branch off.
 
 ```mermaid
 stateDiagram-v2
@@ -49,14 +48,15 @@ stateDiagram-v2
     [*] --> COOLDOWN : Safe transition
 ```
 
-### Key Failure States:
-- **PANIC_VRAM**: Triggered when VRAM usage exceeds `CRITICAL_VRAM_MB` (total VRAM - 100MB) while kernel is not in `INFERENCE` or `FAH_ACTIVE` states.
-- **PANIC_TIMEOUT**: Triggered when Folding@Home fails to yield VRAM within 2.0-second timeout after pause signal.
-- Both panic states transition to `COOLDOWN` via the FSM's `orchestrator_loop`, ensuring safe recovery without OS-level crash.
+### Failure states
+
+- `PANIC_VRAM`: VRAM use exceeds `CRITICAL_VRAM_MB` (total VRAM minus 100MB) while the kernel is not in `INFERENCE` or `FAH_ACTIVE`.
+- `PANIC_TIMEOUT`: Folding@Home does not yield VRAM within 2.0 seconds of the pause signal.
+- Both panic states move to `COOLDOWN` through the FSM's `orchestrator_loop`. In `PANIC` the kernel also returns to `IDLE` on its own once VRAM drops back under the threshold.
 
 ## Autonomous RAG Degradation
 
-The semantic router in `server.py` monitors NVMe I/O latency during vector retrieval and autonomously adjusts retrieval depth (`top_k`) to prevent bottlenecks. This diagram shows the decision flow.
+The semantic router in `server.py` times each vector search and adjusts the retrieval depth (`top_k`) to match.
 
 ```mermaid
 stateDiagram-v2
@@ -106,15 +106,16 @@ stateDiagram-v2
     end
 ```
 
-### Degradation Behavior:
-- **Normal Operation** (latency ≤ 100ms): Gradually increases retrieval depth toward maximum (6) for optimal contextual accuracy.
-- **Pressure Response** (latency > 100ms): Rapidly decreases retrieval depth by 2 steps to reduce NVMe I/O load.
-- **Bounds**: Depth clamped between 1 and 6 to ensure functional RAG while protecting disk subsystem.
-- **Logging**: Each adjustment triggers GhostLogger telemetry for operational visibility.
+### Degradation behavior
+
+- Latency at or under 100ms: depth rises by 0.5 per search toward the maximum of 6.
+- Latency over 100ms: depth drops by 2 to reduce load.
+- Depth stays between 1 and 6, so retrieval keeps working.
+- Each throttling event is logged through GhostLogger.
 
 ## Combined Failure & Recovery Flow
 
-This diagram illustrates how both failure mechanisms interact with the overall kernel state machine.
+How both failure mechanisms fit into the kernel state machine.
 
 ```mermaid
 stateDiagram-v2
@@ -152,8 +153,9 @@ stateDiagram-v2
     ThrottleActive --> IDLE_Router : Latency normalized
 ```
 
-### System Resilience Properties:
-1. **Isolation**: Failures in one subsystem (VRAM or I/O) do not crash the entire kernel.
-2. **Graceful Degradation**: RAG throttling preserves functionality while reducing load.
-3. **Deterministic Recovery**: All failure paths transition through `COOLDOWN` to `IDLE`, ensuring clean state reset.
-4. **No Silent Failures**: All events are logged via GhostLogger and telemetry endpoints.
+### Properties
+
+1. A failure in one subsystem (VRAM or retrieval) does not crash the kernel.
+2. RAG throttling cuts load and keeps retrieval working.
+3. Failure paths pass through `COOLDOWN` to `IDLE`, which resets state.
+4. Events are logged through GhostLogger and the telemetry endpoints.

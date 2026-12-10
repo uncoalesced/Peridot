@@ -19,8 +19,9 @@
 # plus the whole pip-audit/cyclonedx SBOM chain, which nothing in this repo
 # invokes). Pip resolves those from the direct dependencies below.
 #
-# Also removed: colorama and PyPDF2 (no import anywhere -- PDF reading goes
-# through PyMuPDF/fitz), and torchaudio/torchvision (never imported).
+# Also removed: colorama and PyPDF2 (no import anywhere), and torchaudio/
+# torchvision (never imported). v1.6.1 A24 replaced PyMuPDF (AGPL-3.0) with
+# pypdf (BSD-3) + cryptography (AES-encrypted PDFs); see core_system/pdftext.py.
 # (PyAudio was removed here too, wrongly -- see the voice section below.)
 #
 # v1.6.1 replaced four small dependencies with first-party code: python-dotenv
@@ -48,7 +49,8 @@ llama_cpp_python==0.3.23
 numpy==1.26.4
 sentence-transformers==5.3.0
 safetensors==0.8.0
-PyMuPDF==1.27.2.3
+pypdf==7.3.0
+cryptography==51.0.1
 
 # --- Model acquisition ---
 # Imported inside core_system/model_fetch.py's _CHILD_PROGRAM, which is a source
@@ -99,5 +101,10 @@ pynput==1.8.2
 # embedder (via sentence-transformers), server.py's cache-empty path and two
 # benchmarks; torchaudio and torchvision were never imported and are dropped.
 # The "+" must stay URL-encoded (%2B): download.pytorch.org returns 403 for a raw "+".
-torch @ https://download.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp311-cp311-win_amd64.whl ; sys_platform == 'win32'
+# The wheel tag must match the interpreter (issue #62: the cp311 wheel is "not a
+# supported wheel" on Python 3.12), so each supported minor gets its own line.
+# Other interpreters fall through to the plain PyPI wheel (CPU on Windows).
+torch @ https://download.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp311-cp311-win_amd64.whl ; sys_platform == 'win32' and python_version == '3.11'
+torch @ https://download.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-win_amd64.whl ; sys_platform == 'win32' and python_version == '3.12'
+torch==2.11.0 ; sys_platform == 'win32' and python_version not in '3.11 3.12'
 torch==2.11.0 ; sys_platform != 'win32'

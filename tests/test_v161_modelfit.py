@@ -5,6 +5,7 @@ No network: HF responses are injected as fixtures, subprocess is monkeypatched,
 and downloads hit a local http.server with Range support.
 """
 
+import datetime
 import http.server
 import json
 import threading
@@ -44,11 +45,12 @@ def test_memory_fallback_kv():
 
 
 def test_moe_offload_when_dense_does_not_fit():
-    # Dense Q2_K: 30e9*0.37/2^30 = 10.3 GiB > 8 VRAM. Active Q8_0: 3e9*1.05/2^30*1.1 = 3.2265 GiB.
+    # Dense Q2_K: 30e9*0.37/2^30 = 10.3 GiB > 8 VRAM. Active Q8_0: 3e9*1.05/2^30*1.1 = 3.2265 GiB,
+    # plus KV 0.000008*30*4096 = 0.983 and 0.5 overhead (audit MEM-F6) = 4.7097 GiB in VRAM.
     m = {"name": "x/Big-MoE", "params_b": 30.0, "active_b": 3.0, "ctx": 4096, "downloads": 10**6}
     f = mf.analyze(m, hw(vram=8, ram_avail=64))
     assert (f.mode, f.quant) == (mf.MOE_OFFLOAD, "Q8_0")
-    assert f.mem_gb == pytest.approx(3.2265, abs=1e-3)
+    assert f.mem_gb == pytest.approx(4.7097, abs=1e-3)
     assert f.level == mf.GOOD  # ratio 0.40 would be Perfect; MoeOffload caps at Good
 
 
@@ -135,9 +137,11 @@ def test_check_repo_prefers_vram_then_quant_order():
     res = mf.check_repo("org/M-GGUF", hw(vram=8, ram_avail=32), info=INFO, tree=TREE)
     assert res.kind == "gguf" and res.ctx == 8192 and len(res.candidates) == 3
     # Q6_K shards: 6 GiB + kv 0.000008*7*8192=0.459 + 0.5 = 6.96/8 = 0.87 -> Marginal on GPU.
-    # Q8_0 (8.38 GiB file) only fits by spilling to RAM, so the GPU-resident Q6_K wins.
-    assert res.chosen.quant == "Q6_K" and res.chosen.mode == mf.GPU and res.chosen.level == mf.MARGINAL
-    assert res.chosen.file == "Q6_K/M-Q6_K-00001-of-00002.gguf" and len(res.chosen.files) == 2
+    # Q4_K_M: 4.5 + 0.459 + 0.5 = 4.96/8 = 0.62 -> Good on GPU: fit level ranks before quant (B5).
+    # Q8_0 (8.38 GiB file) only fits by spilling to RAM, so a GPU-resident file wins.
+    assert res.chosen.quant == "Q4_K_M" and res.chosen.mode == mf.GPU and res.chosen.level == mf.GOOD
+    q6 = next(f for f in res.candidates if f.quant == "Q6_K")
+    assert (q6.mode, q6.level) == (mf.GPU, mf.MARGINAL) and len(q6.files) == 2
     q8 = next(f for f in res.candidates if f.quant == "Q8_0")
     assert (q8.mode, q8.level) == (mf.CPU_OFFLOAD, mf.GOOD)
 
@@ -174,20 +178,28 @@ def test_traversal_paths_rejected(tmp_path, path):
 
 
 # ── recommend ───────────────────────────────────────────────────────────────
+RECENT = datetime.date.today().isoformat()
+
+
+def row(name, params_b, ctx=32768, downloads=10**6, repo="bartowski/x-GGUF", date=RECENT, lic="apache-2.0", **kw):
+    return {"name": name, "params_b": params_b, "ctx": ctx, "downloads": downloads, "repos": [repo],
+            "date": date, "license": lic, **kw}
+
+
 CATALOG = [
-    {"name": "Qwen/Qwen2.5-7B-Instruct", "params_b": 7.6, "ctx": 32768, "downloads": 10**6, "repos": ["b/q7"]},
-    {"name": "Qwen/Qwen2.5-3B-Instruct", "params_b": 3.1, "ctx": 32768, "downloads": 10**6, "repos": ["b/q3"]},
-    {"name": "Qwen/CodeQwen1.5-7B", "params_b": 7.3, "ctx": 32768, "downloads": 10**6, "repos": ["b/cq"]},
-    {"name": "meta-llama/Llama-3.1-8B-Instruct", "params_b": 8.0, "ctx": 131072, "downloads": 10**6, "repos": ["b/l8"]},
-    {"name": "google/gemma-2-9b-it", "params_b": 9.2, "ctx": 8192, "downloads": 10**6, "repos": ["b/g9"]},
-    {"name": "mistralai/Mistral-7B-Instruct-v0.3", "params_b": 7.2, "ctx": 32768, "downloads": 10**6, "repos": ["b/m7"]},
-    {"name": "deepseek-ai/DeepSeek-V3", "params_b": 671.0, "ctx": 131072, "downloads": 10**7, "repos": ["b/ds"]},
-    {"name": "nobody/Obscure-7B", "params_b": 7.0, "ctx": 32768, "downloads": 5, "repos": ["b/o"]},
+    row("Qwen/Qwen2.5-7B-Instruct", 7.6),
+    row("Qwen/Qwen2.5-3B-Instruct", 3.1),
+    row("Qwen/CodeQwen1.5-7B", 7.3),
+    row("meta-llama/Llama-3.1-8B-Instruct", 8.0, 131072),
+    row("google/gemma-2-9b-it", 9.2, 8192),
+    row("mistralai/Mistral-7B-Instruct-v0.3", 7.2),
+    row("deepseek-ai/DeepSeek-V3", 671.0, 131072, 10**7),
+    row("nobody/Obscure-7B", 7.0, downloads=5),
 ]
 
 
 def test_recommend_three_distinct_families_no_too_tight():
-    picks = mf.recommend(hw(vram=8, ram_avail=16), 3, catalog=CATALOG)
+    picks = mf.recommend(hw(vram=8, ram_avail=16), 3, catalog=CATALOG, pins=[])
     assert len(picks) == 3
     assert len({mf.family(p.name) for p in picks}) == 3
     assert all(p.level != mf.TOO_TIGHT for p in picks)
@@ -199,18 +211,74 @@ def test_recommend_resolve_falls_back_offline(monkeypatch):
     def offline(*a, **kw):
         raise OSError("offline")
     monkeypatch.setattr(mf, "_get_json", offline)
-    picks = mf.recommend(hw(), 3, catalog=CATALOG, resolve=True)
+    picks = mf.recommend(hw(), 3, catalog=CATALOG, resolve=True, pins=[])
     assert len(picks) == 3 and all(not p.files for p in picks)
 
 
 def test_first_run_filter_official_chat_text_only():
-    ok = mf.first_run_ok
-    assert ok({"name": "Qwen/Qwen2.5-3B-Instruct"})
-    assert ok({"name": "google/gemma-2-9b-it"})
-    assert not ok({"name": "Qwen/Qwen2.5-3B"})                        # base model
-    assert not ok({"name": "empero-ai/Qwen3.8-4B-Distill-Instruct"})  # re-upload
-    assert not ok({"name": "Qwen/Qwen2.5-VL-3B-Instruct"})            # vision
-    assert ok({"name": "Qwen/Qwen2.5-VL-3B-Instruct"}, "multimodal")
+    def ok(name, use_case="general", **kw):
+        return mf.first_run_ok(row(name, 3.0, **kw), use_case)
+    assert ok("Qwen/Qwen2.5-3B-Instruct")
+    assert ok("google/gemma-2-9b-it")
+    assert ok("Qwen/Qwen3.5-4B")                                 # chat model without an -Instruct tag
+    assert not ok("Qwen/Qwen3.5-4B-Base")                        # base model
+    assert not ok("google/gemma-3-4b-pt")                        # pretrain
+    assert not ok("Qwen/Qwen2.5-Math-7B-Instruct")               # math specialist
+    assert not ok("meta-llama/Llama-Guard-4-12B")                # classifier
+    assert not ok("empero-ai/Qwen3.8-4B-Distill-Instruct")       # re-upload
+    assert not ok("Qwen/Qwen2.5-3B-Instruct", repo="someone/q3-GGUF")  # unknown quantizer
+    assert not ok("Qwen/Qwen2.5-3B-Instruct", date="2024-09-17")  # older than 18 months
+    assert not ok("Qwen/Qwen2.5-3B-Instruct", date=None)         # undated
+    assert not ok("Qwen/Qwen2.5-VL-3B-Instruct")                 # vision
+    assert not ok("deepseek-ai/DeepSeek-OCR")                    # OCR
+    assert ok("Qwen/Qwen2.5-VL-3B-Instruct", "multimodal")
+
+
+JUNK = [
+    row("Qwen/Qwen3.5-9B-Base", 9.6), row("google/gemma-4-12B-pt", 12.0), row("Qwen/Qwen2.5-Math-7B-Instruct", 7.6),
+    row("meta-llama/Llama-Guard-4-12B", 12.0), row("Qwen/Qwen3-Reward-8B", 8.0), row("deepseek-ai/DeepSeek-Prover-V2-7B", 7.0),
+    row("Qwen/Qwen3-Embedding-8B", 8.0), row("Qwen/Qwen3-Reranker-4B", 4.0),
+    row("CohereLabs/c4ai-command-r7b-12-2024", 8.0, lic="cc-by-nc-4.0"),
+    row("Qwen/Qwen2.5-7B-Instruct", 7.6, date="2024-09-16"),                 # stale
+    row("Qwen/Qwen3.5-4B", 4.7, repo="randomuser/Qwen3.5-4B-GGUF"),          # unknown quantizer
+    row("google/gemma-4-E4B-it", 8.0, lic=None),                             # licence unknown
+    row("mistralai/Ministral-3-8B-Instruct", 8.0),                           # a legit pick
+]
+
+
+@pytest.mark.parametrize("vram", [4, 6, 8, 12])
+def test_picker_top3_has_no_junk(vram):
+    picks = mf.recommend(hw(vram=vram, ram_avail=vram * 2), 3, catalog=JUNK + CATALOG, pins=[])
+    for p in picks:
+        assert not mf._JUNK.search(p.name.split("/")[-1]), p.name
+        assert p.quant in mf.REC_LADDER or (p.mode == mf.MOE_TIER and p.quant in mf.TIER_LADDER), p
+        assert "Q2" not in p.quant and "command-r" not in p.name
+        assert p.name not in ("Qwen/Qwen3.5-4B", "google/gemma-4-E4B-it")  # bad uploader / unknown licence
+        if p.name == "Qwen/Qwen2.5-7B-Instruct":  # the stale twin must not be the one picked
+            assert p.repo == "bartowski/x-GGUF"
+
+
+def test_qwen4_ranks_first_and_qwen3_8b_fits_on_8gb():
+    box = hw(vram=8, ram_avail=16)
+    picks = mf.recommend(box, 3)  # real catalog + model_pins.json
+    assert picks[0].name == "Qwen/Qwen4-35B-A3B" and picks[0].mode == mf.MOE_TIER
+    q3 = next(m for m in mf.load_catalog() if m["name"] == "Qwen/Qwen3-8B")
+    assert mf.analyze(q3, box, "general", mf.REC_LADDER).level != mf.TOO_TIGHT
+    assert "Qwen/Qwen3-8B" in {p["name"] for p in mf.load_pins()}  # pinned: older than 18 months
+
+
+def test_amd_without_a_backend_build_gets_no_gpu_verdict(monkeypatch, tmp_path):
+    monkeypatch.setattr(mf, "ENGINE_DIR", tmp_path)
+    radeon = hw(vram=8, backend="vulkan")
+    assert mf._pools(radeon) == [(mf.CPU_ONLY, 16.0)]
+    (tmp_path / "ggml-vulkan.dll").write_bytes(b"")
+    assert mf._pools(radeon)[0][0] == mf.GPU
+
+
+def test_bandwidth_whole_tokens_and_3060_8gb():
+    assert mf.gpu_bandwidth("NVIDIA Quadro M4000") is None   # not Apple "m4"
+    assert mf.gpu_bandwidth("NVIDIA GeForce RTX 3060", 12) == 360
+    assert mf.gpu_bandwidth("NVIDIA GeForce RTX 3060", 8) == 240
 
 
 def test_needs_source_build():
@@ -297,7 +365,7 @@ def test_download_416_completes_full_part(server, tmp_path):
 
 # ── catalog ─────────────────────────────────────────────────────────────────
 def test_catalog_schema_and_size():
-    path = ROOT / "config" / "model_catalog.json"
+    path = ROOT / "core_system" / "data" / "model_catalog.json"
     assert path.stat().st_size < 1_000_000
     doc = json.loads(path.read_text(encoding="utf-8"))
     assert "MIT" in doc["_license"] and "llmfit" in doc["_source"].lower()
@@ -362,7 +430,7 @@ def test_wizard_offline_falls_back_to_profile_default(monkeypatch):
 def test_wizard_plan_from_shard_pick():
     import install_wizard as w
 
-    res = mf.check_repo("org/M-GGUF", hw(), info=INFO, tree=TREE)
+    res = mf.check_repo("org/M-GGUF", hw(vram=12), info=INFO, tree=TREE)  # Q6_K and Q4_K_M both Perfect
     plan = w._plan_from_fit(res.chosen)
     assert plan["active"] == "Q6_K/M-Q6_K-00001-of-00002.gguf" and plan["subdir"] == ""
     assert len(plan["files"]) == 2

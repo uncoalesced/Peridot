@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------
 
 """
-Build config/model_catalog.json from LLMFit's model database.
+Build core_system/data/model_catalog.json from LLMFit's model database.
 
 Source: mirror/llmfit/llmfit-core/data/hf_models.json
         (LLMFit, https://github.com/AlexsJones/llmfit, MIT, (c) 2026 Alex Jones)
@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "mirror" / "llmfit" / "llmfit-core" / "data" / "hf_models.json"
-DST = ROOT / "config" / "model_catalog.json"
+DST = ROOT / "core_system" / "data" / "model_catalog.json"
 
 TEXT_PIPELINES = {"text-generation", "unknown", "image-text-to-text", "any-to-any"}
 
@@ -40,11 +40,12 @@ def compact(e: dict) -> dict:
     # Optional fields: only written when known, to keep the file small.
     for src, key in (("num_hidden_layers", "layers"), ("num_key_value_heads", "kv_heads"),
                      ("num_attention_heads", "heads"), ("head_dim", "head_dim"),
-                     ("release_date", "date"), ("hf_downloads", "downloads")):
+                     ("release_date", "date"), ("hf_downloads", "downloads"), ("license", "license")):
         if e.get(src):
             row[key] = e[src]
     if e.get("is_moe") and e.get("active_parameters"):
         row["active_b"] = round(e["active_parameters"] / 1e9, 3)
+    row["quantizer_org"] = row["repos"][0].split("/")[0]  # who made the GGUF (modelfit.QUANTIZER_ORGS)
     return row
 
 

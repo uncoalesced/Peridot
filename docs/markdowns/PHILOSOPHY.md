@@ -2,314 +2,51 @@
 
 # PERIDOT | CORE PHILOSOPHY
 
-### Sovereign Intelligence Doctrine — v1.3
-
-*Build First. Ship Code. No Hype.*
+*Build first. Ship code. No hype.*
 
 </div>
 
----
+## The cloud is the wrong default
 
-# `> DESIGN RATIONALE`
+Most AI today is built as a service. A query crosses continents to a centralized data center that burns power, bandwidth and hardware to process something your own machine could run. That is an engineering failure presented as a business model.
 
-## The Parasitic Cloud
+You already own the CPU and the GPU, and you already pay the electricity bill. Most consumer AI ignores that hardware and sells you inference by subscription, with telemetry attached, while your own GPU sits idle. Peridot uses the GPU you have.
 
-The dominant architecture of modern artificial intelligence is parasitic.
+## Local execution
 
-Queries are routed across continents into centralized hyperscale infrastructure consuming immense amounts of power, bandwidth, and hardware simply to process information that could already execute locally on user-owned silicon.
+Peridot runs inference, retrieval and chat history on your own machine. Nothing is sent to a cloud model, so a prompt costs no network round trip, your documents never leave the disk, and the kernel keeps working with the network cable pulled.
 
-This is not an inevitability.
+Local inference has been possible for years. What held it back was software built around dependency instead of efficiency.
 
-It is an engineering failure disguised as a service model.
+## The user is sovereign
 
-Your hardware already exists.
+The person at the keyboard decides what the machine does, and the runtime is built around that.
 
-Your CPU already exists.
+**Zero telemetry.** Peridot does not phone home, send prompts anywhere or need a cloud account. The main process runs with `HF_HUB_OFFLINE=1`. Only two things go online, and only when you ask: the model picker, which checks and downloads models from Hugging Face, and web search, which is off by default.
 
-Your GPU already exists.
+**Authorization.** Every server route except `/health` needs the 256-bit key the setup wizard generates. Plugins run only after you approve them, and an approval is tied to a hash of the plugin's files, so any edit revokes it. Background work such as Folding@home has to hand the GPU back before a prompt runs.
 
-The electricity bill is already yours.
+**Mutable boundaries.** Peridot ships security defaults in `core_system/data/constitution.json` to protect the host. You may tighten them, loosen them, replace the constitution or remove the restrictions entirely. The kernel follows its operator. No remote policy team or moderation layer sits above you.
 
-Yet most consumer AI systems intentionally ignore local compute capability in favor of:
-- centralized inference
-- perpetual API dependency
-- telemetry collection
-- subscription lock-in
-- opaque execution
+## The economic argument
 
-while your local hardware remains underutilized.
+Cloud AI companies do well when you believe that consumer hardware cannot run a useful model. That belief is wrong, and it is what keeps API quotas, subscription fees and usage restrictions in place.
 
-Peridot exists as the architectural correction.
+## What local inference delivers
 
----
+An 8GB laptop GPU such as the RTX 5050 can run quantized models approaching GPT-3.5-class capability with no network connection.
 
-# `> LOCAL EXECUTION`
+On the validated baseline, decode runs at 23.6 tokens/sec (see the [README](../../README.md#performance)), which is faster than people read. At that speed the bottleneck is software design, not inference.
 
-Peridot is a sovereign AI kernel engineered to execute entirely on local silicon.
+The Aether-Route architecture exists to protect VRAM. Semantic retrieval and context assembly run on the CPU and in system RAM, so the whole 8GB stays free for the model.
 
-No cloud inference.
+The running cost is $0 a month beyond your electricity.
 
-No remote orchestration.
+## Distributed compute
 
-No hidden dependency chain.
+We would rather see AI run on thousands of personal machines than in a few data centers that each draw as much power as a city. Many independent machines are harder to take down, price-gouge or surveil than a handful of hyperscale providers. A personal GPU should wake when it is needed, run privately, release its memory cleanly when it is done, and answer only to its owner. Peridot is our attempt at the software that makes that work.
 
-The runtime operates directly on user-owned hardware because local execution provides:
-
-- zero network latency
-- deterministic runtime behavior
-- full data privacy
-- offline operation
-- transparent execution
-- hardware-level sovereignty
-
-This capability has existed for years.
-
-The barrier was never hardware.
-
-The barrier was bloated, centralized software ecosystems designed around dependency rather than efficiency.
-
-Peridot removes that barrier.
-
----
-
-# `> THE CORE PRINCIPLE`
-
-## Absolute Sovereignty
-
-```text
-The user is sovereign.
-```
-
-Everything inside Peridot is engineered around that principle.
-
-The runtime follows strict defense-in-depth directives designed to preserve operator authority over the machine.
-
----
-
-## Zero Telemetry
-
-The environment is intentionally air-gapped at the architectural level.
-
-```text
-HF_HUB_OFFLINE=1
-```
-
-The system does not:
-- phone home
-- transmit prompts
-- stream telemetry
-- synchronize hidden analytics
-- require cloud authorization
-
-The runtime belongs to the operator.
-
----
-
-## Cryptographic Authorization
-
-No subsystem is trusted implicitly.
-
-Background processes, auxiliary modules, and runtime services cannot hijack hardware resources without explicit authenticated handshakes.
-
-VRAM arbitration requires:
-- ephemeral authentication
-- runtime validation
-- controlled execution boundaries
-
-The system assumes:
-- all input is hostile until validated
-- all privilege escalation must be denied by default
-
----
-
-## Mutable Boundaries
-
-Peridot ships with security defaults through:
-
-```text
-config/constitution.json
-```
-
-These defaults exist to protect the host system.
-
-However:
-
-The boundaries are mutable.
-
-You may:
-- tighten restrictions
-- loosen restrictions
-- replace the constitution
-- remove restrictions entirely
-
-The kernel obeys the host operator.
-
-Not a remote corporation.
-
-Not a cloud policy team.
-
-Not an external moderation layer.
-
----
-
-# `> THE ECONOMIC LIE`
-
-Most cloud AI corporations are built on manufactured dependency.
-
-Their valuation models require users to believe:
-- local inference is impractical
-- consumer hardware is insufficient
-- sovereignty is impossible
-- centralized inference is mandatory
-
-This narrative is economically useful for them.
-
-It is not technically accurate.
-
-The result is a permanent cycle of:
-- API quotas
-- subscription fees
-- cloud lock-in
-- telemetry harvesting
-- usage restrictions
-- dependency on external infrastructure
-
-Peridot rejects this model entirely.
-
----
-
-# `> EMPIRICAL PERFORMANCE`
-
-The assumptions surrounding local AI collapse under real-world execution.
-
----
-
-## Consumer-Grade Inference
-
-An 8GB laptop GPU such as the:
-
-```text
-RTX 5050
-```
-
-is capable of running quantized local models approaching GPT-3.5-class capability entirely offline.
-
-No datacenter required.
-
-No external orchestration required.
-
----
-
-## Superior Speed
-
-Sustained inference throughput exceeding:
-
-```text
-55+ tokens/sec
-```
-
-operates significantly faster than human reading speed.
-
-The bottleneck is no longer inference.
-
-The bottleneck is centralized software design.
-
----
-
-## Surgical Resource Allocation
-
-Peridot's:
-
-```text
-Aether-Route Architecture
-```
-
-was engineered specifically to preserve VRAM efficiency.
-
-Semantic retrieval and contextual orchestration are delegated toward:
-- CPU resources
-- NPU resources
-- RAM-resident RAG infrastructure
-
-while GPU VRAM remains prioritized for:
-- tensor execution
-- inference throughput
-- neural computation
-
-This separation maximizes:
-- responsiveness
-- hardware efficiency
-- sustained inference stability
-
-under constrained VRAM environments.
-
----
-
-## Operating Cost
-
-```text
-$0/month
-```
-
-No API rent.
-
-No subscription dependency.
-
-No mandatory cloud infrastructure.
-
-The operator already owns the compute.
-
----
-
-# `> DISTRIBUTED COMPUTE`
-
-The future of artificial intelligence is not a centralized facility consuming the power grid of an entire city.
-
-The future is:
-- distributed
-- local
-- sovereign
-- hardware-aware
-- operator-controlled
-
-Thousands of local systems processing information independently are more resilient than centralized monopolies dependent on hyperscale infrastructure.
-
-Personal GPUs should:
-- wake when needed
-- execute locally
-- process privately
-- release resources cleanly
-- remain under direct operator authority
-
-This is not idealism.
-
-It is pragmatic systems engineering.
-
----
-
-# `> THE SILICON ALREADY EXISTS`
-
-The hardware exists.
-
-The models exist.
-
-The infrastructure exists.
-
-What remained missing was software engineered around sovereignty rather than dependency.
-
-Peridot exists to close that gap.
-
----
-
-# `> FINAL PRINCIPLE`
-
-Modern AI increasingly normalizes:
-- surveillance
-- dependency
-- opacity
-- forced centralization
-
-Peridot rejects that trajectory.
+## Final principle
 
 ```text
 Your hardware.
@@ -317,20 +54,8 @@ Your intelligence.
 Your authority.
 ```
 
-Build First.  
-Ship Code.  
-No Hype.
-
----
-
 <div align="center">
 
-`PERIDOT PHILOSOPHY` · `v1.3`
-
 **Engineered by uncoalesced**
-
-*Local-first intelligence.*  
-*Deterministic execution.*  
-*Sovereignty over surveillance.*
 
 </div>

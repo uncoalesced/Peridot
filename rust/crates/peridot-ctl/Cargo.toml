@@ -1,0 +1,12 @@
+[package]
+name = "peridot-ctl"
+description = "One exe: probe, plan, preflight, serve (JSON over stdin/stdout)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+peridot-gguf = { path = "../peridot-gguf" }
+peridot-probe = { path = "../peridot-probe" }
+peridot-planner = { path = "../peridot-planner" }

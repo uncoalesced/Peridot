@@ -1,0 +1,28 @@
+{
+  "_about": "Vetted models for the first-run picker (modelfit.recommend). A pin skips the name/age/download heuristics but must still fit at Q4_K_M or better. A row with params_b is used as-is; {name} alone reuses that model_catalog.json row. Reviewed 2026-12-08.",
+  "models": [
+    {"name": "Qwen/Qwen4-35B-A3B", "params_b": 35.896, "active_b": 3.0, "ctx": 1048576,
+     "layers": 40, "kv_layers": 10, "heads": 16, "kv_heads": 2, "head_dim": 256,
+     "date": "2026-12-03", "license": "apache-2.0", "use_case": "general",
+     "repos": ["unsloth/Qwen4-35B-A3B-GGUF"],
+     "_source": "GGUF header of unsloth UD-IQ2_XS shard 1 (qwen4exp: 41 blocks incl. 1 MTP, full attention every 4th layer, 256 experts / 8 used); HF model_info 2026-12-08"},
+    {"name": "Qwen/Qwen3-8B"},
+    {"name": "Qwen/Qwen3-4B-Instruct-2507"},
+    {"name": "Qwen/Qwen3-14B"},
+    {"name": "Qwen/Qwen3-30B-A3B"},
+    {"name": "Qwen/Qwen3.5-2B"},
+    {"name": "Qwen/Qwen3.5-4B"},
+    {"name": "Qwen/Qwen3.5-9B"},
+    {"name": "Qwen/Qwen3.5-27B"},
+    {"name": "Qwen/Qwen3.5-35B-A3B"},
+    {"name": "Qwen/Qwen3.6-27B"},
+    {"name": "Qwen/Qwen3.6-35B-A3B"},
+    {"name": "Qwen/Qwen3.8-27B"},
+    {"name": "google/gemma-4-E2B-it"},
+    {"name": "google/gemma-4-E4B-it"},
+    {"name": "google/gemma-4-12B-it"},
+    {"name": "google/gemma-4-26B-A4B-it"},
+    {"name": "google/gemma-4-31B-it"},
+    {"name": "microsoft/Phi-4-mini-instruct"}
+  ]
+}

@@ -15,7 +15,7 @@
 # Renaming it fixes the build. Run it directly:  python install_wizard.py
 
 """
-PERIDOT SETUP WIZARD v1.6.1-beta
+PERIDOT SETUP WIZARD v1.6.1
 Hardware detection, model selection, engine build, and first-run configuration.
 Supports NVIDIA GPUs and CPU-only fallback.
 
@@ -63,7 +63,7 @@ def print_banner():
 ██║     ███████╗██║  ██║██║██████╔╝╚██████╔╝   ██║   
 ╚═╝     ╚══════╝╚═╝  ╚═╝╚═╝╚═════╝  ╚═════╝    ╚═╝   
 {Colors.ENDC}
-{Colors.GREEN}     SETUP WIZARD v1.6.1-beta [AGENTIC] - SOVEREIGN LOCAL AI KERNEL{Colors.ENDC}
+{Colors.GREEN}     SETUP WIZARD v1.6.1 [AGENTIC] - SOVEREIGN LOCAL AI KERNEL{Colors.ENDC}
 {Colors.CYAN}{'='*70}{Colors.ENDC}
 
 {Colors.YELLOW}Engineered by uncoalesced{Colors.ENDC}
@@ -74,11 +74,14 @@ def wait_for_enter(message="Press ENTER to continue...", allow_cancel=True):
     print(f"\n{Colors.CYAN}{message} {'(or ESC to cancel)' if allow_cancel else ''}{Colors.ENDC}")
     if os.name == 'nt':
         import msvcrt
+        import time
         while True:
             if msvcrt.kbhit():
                 key = msvcrt.getch()
                 if key == b'\r': return True
                 elif key == b'\x1b' and allow_cancel: return False
+            else:
+                time.sleep(0.05)  # don't spin a core while waiting for a key
     else:
         import termios, tty
         fd = sys.stdin.fileno()
@@ -408,10 +411,9 @@ def create_environment(install_dir: Path, model_file: str) -> bool:
     """Generates the .env file with strict OS-level owner-only permissions (0o600)."""
     env_path = install_dir / '.env'
     if env_path.exists():
-        # Pin the installed model; config.py's default (27B) needs the source build.
-        if 'ACTIVE_MODEL_NAME=' not in env_path.read_text():
-            with open(env_path, 'a') as f:
-                f.write(f"\nACTIVE_MODEL_NAME={model_file}\n")
+        # Pin the chosen model (a re-run must update it, not keep the old one).
+        from core_system.envfile import set_env_key
+        set_env_key(env_path, "ACTIVE_MODEL_NAME", model_file)
         print(f"{Colors.GREEN}[OK] Security perimeter (.env) already exists.{Colors.ENDC}")
         return True
         
@@ -434,6 +436,15 @@ ACTIVE_MODEL_NAME={model_file}
         with os.fdopen(fd, 'w') as f:
             f.write(env_content)
             
+        if os.name == 'nt':
+            # os.open's 0o600 does nothing on Windows: restrict the ACL explicitly.
+            who = os.environ.get('USERNAME', '')
+            r = subprocess.run(['icacls', str(env_path), '/inheritance:r', '/grant:r', f'{who}:F'],
+                               capture_output=True, text=True) if who else None
+            if r is None or r.returncode != 0:
+                print(f"{Colors.YELLOW}[WARN] .env created but NOT locked to your user (icacls failed); "
+                      f"other local users may be able to read the API key.{Colors.ENDC}")
+                return True
         print(f"{Colors.GREEN}[OK] Cryptographic handshake initialized (.env locked to OS user).{Colors.ENDC}")
         return True
     except Exception as e:
@@ -490,11 +501,30 @@ def print_summary(install_dir: Path, model_file: str) -> None:
     print("Codex / Gemini CLI setup: mcp/README.md\n")
 
 
+def unsupported_python(version=None):
+    """Why this interpreter can't install Peridot, or "" if it can (issue #62).
+
+    The pinned CUDA torch wheels exist for cp311/cp312 only and numpy 1.26.4 has
+    no cp313 wheel, so any other Python fails deep inside pip with "not a
+    supported wheel". Say so up front instead.
+    """
+    major, minor = (version or sys.version_info)[:2]
+    if (major, minor) in ((3, 11), (3, 12)):
+        return ""
+    return (f"Python {major}.{minor} is not supported. Peridot needs Python 3.11 or 3.12 "
+            f"(64-bit). Install one from python.org, create a venv with it, and rerun this wizard.")
+
+
 def main():
     try:
         clear_screen()
         print_banner()
         if not wait_for_enter("Initialize Setup?"): sys.exit(0)
+
+        problem = unsupported_python()
+        if problem:
+            print(f"\n{Colors.RED}[ERROR] {problem}{Colors.ENDC}")
+            sys.exit(1)
 
         if sys.prefix == sys.base_prefix:
             print(f"\n{Colors.YELLOW}[WARN] Not running inside a virtual environment. Peridot's packages will go into")

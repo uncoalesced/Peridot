@@ -13,6 +13,7 @@ import json
 import time
 import statistics
 import logging
+import os
 import platform
 import sys
 import requests
@@ -81,21 +82,73 @@ def get_vram_mb() -> Dict[str, Any]:
     return result
 
 
-def find_peridot_processes() -> List[psutil.Process]:
-    """Return live Peridot processes (server/launcher/main)."""
+SERVER_PID_FILE = PERIDOT_ROOT / "storage" / "server.pid"
+
+
+def _is_peridot_process(proc, names=_PERIDOT_PROCESS_NAMES) -> bool:
+    """True when an argv entry IS one of names (exact basename) and that script
+    lives under this checkout. Substring matching hit tests/test_main.py and
+    other checkouts' server.py."""
+    root = PERIDOT_ROOT.resolve()
+    try:
+        cmdline = proc.info.get("cmdline") if getattr(proc, "info", None) else proc.cmdline()
+        cwd = None
+        for arg in cmdline or []:
+            if os.path.basename(arg) not in names:
+                continue
+            path = Path(arg)
+            if not path.is_absolute():
+                cwd = cwd or proc.cwd()
+                path = Path(cwd) / path
+            if path.resolve().is_relative_to(root):
+                return True
+    except (psutil.Error, OSError):
+        pass
+    return False
+
+
+def find_peridot_processes(names=_PERIDOT_PROCESS_NAMES) -> List[psutil.Process]:
+    """Return live Peridot processes of this checkout (server/launcher/main)."""
+    me = os.getpid()
     found = []
     for proc in psutil.process_iter(["name", "cmdline"]):
-        try:
-            cmd = " ".join(proc.info.get("cmdline") or []).lower()
-            if any(name in cmd for name in _PERIDOT_PROCESS_NAMES):
-                found.append(proc)
-        except (psutil.AccessDenied, psutil.NoSuchProcess):
-            continue
+        if proc.pid != me and _is_peridot_process(proc, names):
+            found.append(proc)
     return found
 
 
+def _kill_tree(pid) -> None:
+    try:
+        from launcher import kill_proc_tree
+    except ImportError:  # launcher not importable: same logic inline
+        def kill_proc_tree(pid):
+            try:
+                p = psutil.Process(pid)
+                kids = p.children(recursive=True)
+            except psutil.NoSuchProcess:
+                return
+            for q in kids + [p]:
+                try:
+                    q.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+    kill_proc_tree(pid)
+
+
+def find_server_process() -> Optional[psutil.Process]:
+    """The engine, found via storage/server.pid; falls back to a server.py scan."""
+    try:
+        proc = psutil.Process(int(SERVER_PID_FILE.read_text().strip()))
+        if _is_peridot_process(proc, ("server.py",)):
+            return proc
+    except (OSError, ValueError, psutil.Error):
+        pass
+    procs = find_peridot_processes(("server.py",))
+    return procs[0] if procs else None
+
+
 def kill_existing_peridot(settle_seconds: float = 4.0) -> int:
-    """Terminate any running Peridot processes. Returns how many were killed.
+    """Terminate any running Peridot processes (whole trees). Returns how many were killed.
 
     Needed by the cold-start and context-scaling benchmarks, which must own the
     server lifecycle. Previously duplicated verbatim in both of them.
@@ -103,11 +156,15 @@ def kill_existing_peridot(settle_seconds: float = 4.0) -> int:
     killed = 0
     for proc in find_peridot_processes():
         try:
-            proc.kill()
+            _kill_tree(proc.pid)
             killed += 1
         except (psutil.AccessDenied, psutil.NoSuchProcess):
             continue
     if killed:
+        try:
+            SERVER_PID_FILE.unlink()
+        except OSError:
+            pass
         logger.info(f"Terminated {killed} running Peridot process(es)")
         # Default 4s: Windows plus the RTX 5050 need that long to fully dump
         # VRAM before a cold-start measurement is meaningful.
@@ -122,17 +179,19 @@ def get_peridot_memory() -> Optional[Dict[str, Any]]:
     this must not return a zero-filled dict. Previously duplicated in
     benchmark_memory_stability (dict) and benchmark_sustained_load (bare float).
     """
-    for proc in find_peridot_processes():
-        try:
-            mem = proc.memory_info()
-            return {
-                "rss_mb": mem.rss / (1024 * 1024),
-                "vms_mb": mem.vms / (1024 * 1024),
-                "pid": proc.pid,
-            }
-        except (psutil.AccessDenied, psutil.NoSuchProcess):
-            continue
-    return None
+    # Only the engine: launcher/main are small and would make the memory curve meaningless.
+    proc = find_server_process()
+    if proc is None:
+        return None
+    try:
+        mem = proc.memory_info()
+    except (psutil.AccessDenied, psutil.NoSuchProcess):
+        return None
+    return {
+        "rss_mb": mem.rss / (1024 * 1024),
+        "vms_mb": mem.vms / (1024 * 1024),
+        "pid": proc.pid,
+    }
 
 
 def count_tokens_rough(text: str) -> int:
@@ -360,17 +419,14 @@ class ProgressBar:
 def get_ephemeral_key() -> str:
     """Forensically extracts the RAM-only API key from the running server process."""
     try:
-        for proc in psutil.process_iter(["name", "cmdline"]):
-            try:  # Inner try-except prevents AccessDenied from crashing the loop
-                cmdline = proc.info.get("cmdline") or []
-                cmd_str = " ".join(cmdline).lower()
-                if "server.py" in cmd_str or "launcher.py" in cmd_str:
-                    env = proc.environ()
-                    key = env.get("API_KEY") or env.get("PERIDOT_AUTH_TOKEN")
-                    if key:
-                        return key
-            except (psutil.AccessDenied, psutil.NoSuchProcess):
-                pass
+        proc = find_server_process()
+        if proc is not None:
+            env = proc.environ()
+            key = env.get("API_KEY") or env.get("PERIDOT_AUTH_TOKEN")
+            if key:
+                return key
+    except (psutil.AccessDenied, psutil.NoSuchProcess):
+        pass
     except Exception as e:
         logger.debug(f"Process memory inspection failed: {e}")
 

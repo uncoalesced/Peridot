@@ -38,6 +38,7 @@ def linux_session(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     for var in ("XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("ZAT_SCS_ENABLED", "1")  # engine.start() is opt-in
     return monkeypatch
 
 
@@ -418,3 +419,16 @@ def test_gpu_layers_env_override_wins(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip().splitlines()[-1] == "7"
+
+
+def test_fetch_child_disables_hf_transfer_when_package_missing(monkeypatch):
+    """A user-level HF_HUB_ENABLE_HF_TRANSFER=1 without hf_transfer must not break every download."""
+    from core_system import model_fetch
+    seen = {}
+    monkeypatch.setenv("HF_HUB_ENABLE_HF_TRANSFER", "1")
+    monkeypatch.setattr(model_fetch.subprocess, "run", lambda *a, **k: seen.update(k["env"]))
+    real = model_fetch.importlib.util.find_spec
+    monkeypatch.setattr(model_fetch.importlib.util, "find_spec",
+                        lambda name, *a: None if name == "hf_transfer" else real(name, *a))
+    model_fetch._spawn_fetch_child({}, 1)
+    assert seen["HF_HUB_ENABLE_HF_TRANSFER"] == "0" and seen["HF_HUB_OFFLINE"] == "0"

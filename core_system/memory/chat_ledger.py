@@ -13,6 +13,7 @@ Stores sessions and messages in SQLite for sovereignty and auditability.
 import sqlite3
 import uuid
 import time
+from contextlib import closing
 from typing import Optional, List, Dict, Any
 
 from config import STORAGE_PATH
@@ -35,6 +36,8 @@ def _drop_empty_assistant_turns(messages: List[Dict[str, Any]]) -> List[Dict[str
     """
     cleaned: List[Dict[str, Any]] = []
     for msg in messages:
+        if msg.get("role") == "user" and cleaned and cleaned[-1].get("role") == "user":
+            cleaned.pop()  # a turn that got no reply (busy, error): keep only the later ask
         if msg.get("role") == "assistant":
             _analysis, body = parse_kernel_response(msg.get("content", ""))
             # Also drops tool-markup-only, bare tool JSON and "Let me look
@@ -52,6 +55,11 @@ class ChatLedger:
     def __init__(self):
         self.db_path = STORAGE_PATH / "chat_ledger.db"
         self._init_db()
+        try:
+            import config as _cfg
+            self.delete_sessions_older_than(int(getattr(_cfg, "CHAT_RETENTION_DAYS", 0)))
+        except Exception:
+            pass
 
     def _connect(self) -> sqlite3.Connection:
         """
@@ -70,12 +78,14 @@ class ChatLedger:
         # Durable in WAL mode (set in _init_db) at one fsync per checkpoint
         # instead of one per commit.
         conn.execute("PRAGMA synchronous = NORMAL")
+        # Deleted chat text is overwritten with zeros instead of lingering in free pages.
+        conn.execute("PRAGMA secure_delete = ON")
         conn.row_factory = sqlite3.Row
         return conn
 
     def _init_db(self):
         """Initialize the SQLite database with sessions and messages tables."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             # Persistent per database file. The server (history reads) and the
             # UI process (turn writes) share this file; WAL lets a reader and a
             # writer proceed concurrently instead of hitting "database is locked".
@@ -131,7 +141,7 @@ class ChatLedger:
         """Create a new chat session and return its session_id."""
         session_id = str(uuid.uuid4())
         now = time.time()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 "INSERT INTO sessions (session_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
                 (session_id, title, now, now)
@@ -139,14 +149,14 @@ class ChatLedger:
             conn.commit()
         if ghost:
             try:
-                ghost.info(f"CHAT_LEDGER | Created session {session_id[:8]}: {title}")
+                ghost.info(f"CHAT_LEDGER | Created session {session_id[:8]}")  # titles quote the user
             except Exception:
                 pass
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve session metadata by session_id."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
             )
@@ -155,7 +165,7 @@ class ChatLedger:
 
     def list_sessions(self, limit: int = 50) -> List[Dict[str, Any]]:
         """List recent sessions ordered by last update."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?", (limit,)
             )
@@ -163,14 +173,27 @@ class ChatLedger:
 
     def delete_session(self, session_id: str) -> bool:
         """Delete a session and all its messages."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cursor = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             conn.commit()
+            # Fold the WAL back so deleted text is not left in the -wal file.
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             return cursor.rowcount > 0
+
+    def delete_sessions_older_than(self, days: int) -> int:
+        """Delete sessions not updated for `days` days. days <= 0 means off."""
+        if not days or days <= 0:
+            return 0
+        cutoff = time.time() - days * 86400
+        with closing(self._connect()) as conn:
+            cursor = conn.execute("DELETE FROM sessions WHERE updated_at < ?", (cutoff,))
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            return cursor.rowcount
 
     def update_session_title(self, session_id: str, title: str) -> bool:
         """Update the title of a session."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "UPDATE sessions SET title = ?, updated_at = ? WHERE session_id = ?",
                 (title, time.time(), session_id)
@@ -186,7 +209,7 @@ class ChatLedger:
         display only and never returned by get_history.
         """
         now = time.time()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "INSERT INTO messages (session_id, role, content, timestamp, reasoning) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -201,7 +224,7 @@ class ChatLedger:
 
     def get_history(self, session_id: str, limit: int = 6) -> List[Dict[str, Any]]:
         """Get recent conversation history for a session (last N turns = 2*N messages)."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cursor = conn.execute(
                 """
                 SELECT role, content, timestamp FROM messages
@@ -224,7 +247,7 @@ class ChatLedger:
 
     def get_full_history(self, session_id: str) -> List[Dict[str, Any]]:
         """Get complete conversation history for a session (for display; includes reasoning)."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "SELECT role, content, timestamp, reasoning FROM messages "
                 "WHERE session_id = ? ORDER BY timestamp, id",

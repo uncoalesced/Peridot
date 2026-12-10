@@ -17,7 +17,7 @@ try:
     from core_system.audit import ghost
     from core import PeridotCore
     from ui import PeridotUI
-    from config import SERVER_HOST, SERVER_PORT
+    from config import server_url
 except ImportError as e:
     print("\n[FATAL] System Integrity Failure: Could not import core modules.")
     print(f"Error Details: {e}")
@@ -25,7 +25,7 @@ except ImportError as e:
     sys.exit(1)
 
 # --- CONFIGURATION ---
-SERVER_URL = f"http://{SERVER_HOST}:{SERVER_PORT}"
+SERVER_URL = server_url()
 
 def wait_for_neural_engine(max_retries=45, delay=1.0):
     """
@@ -86,11 +86,10 @@ def main():
         traceback.print_exc()
         time.sleep(3)
         sys.exit(1)
-        
+
     finally:
-        # 6. Cleanup on Exit
+        # 6. Cleanup on Exit (no sys.exit here: it would turn a crash into exit code 0)
         ghost.info("CLIENT | System Shutdown Successful.")
-        sys.exit(0)
 
 if __name__ == "__main__":
     main()

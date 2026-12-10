@@ -1,341 +1,87 @@
 <div align="center">
 
-# PERIDOT COMMUNITY PROTOCOL  
-### Sovereign Development Conduct — v1.3
+# PERIDOT COMMUNITY PROTOCOL
 
-*Engineered for contributors, researchers, auditors, and operators participating in the Peridot ecosystem.*
+*Conduct for contributors, researchers, auditors and operators.*
 
 </div>
 
----
+## Purpose
 
-# `> PURPOSE`
+Peridot is a local AI kernel whose owner decides what runs on it and can audit what it did. This repository is for people who think that is how AI should work. Taking part means being professional, technically honest, and respectful of other contributors and operators.
 
-Peridot is not a conventional consumer AI product.
-
-It is a sovereign local AI kernel engineered around:
-- operator control
-- transparent execution
-- local inference
-- hardware ownership
-- auditable behavior
-- deterministic system design
-
-This repository exists for builders, researchers, security analysts, contributors, and operators who believe intelligence should remain under direct user control.
-
-Participation in this project requires professionalism, technical honesty, and respect for the sovereignty of other contributors and operators.
-
----
-
-# `> CORE PRINCIPLE`
+The principle behind every rule here:
 
 ```text
 The user owns the machine.
 Therefore the user controls the intelligence running on it.
 ```
 
-All community standards originate from this principle.
+## Expected conduct
 
----
+Act in good faith and keep the discussion technically serious. We value:
 
-# `> EXPECTED CONDUCT`
-
-Contributors are expected to operate in good faith and maintain a technically serious environment.
-
-Positive contribution includes:
-
-- honest technical discussion
-- transparent benchmarking
-- reproducible research
-- respectful disagreement
-- responsible security disclosure
+- honest technical discussion and respectful disagreement
+- transparent benchmarking and reproducible research
 - constructive code review
-- accurate documentation
-- verifiable performance claims
+- accurate documentation and verifiable performance claims
+- responsible security disclosure
 - attribution of external work and dependencies
-- maintaining auditability and transparency
 
-Peridot encourages:
-- experimentation
-- optimization
-- architectural disagreement
-- performance competition
-- independent forks
-- subsystem replacement
+Experiments, optimization, architectural disagreement, performance competition, independent forks and subsystem replacement are all welcome, as long as they stay technically honest and professionally conducted.
 
-provided those activities remain technically honest and professionally conducted.
+## Unacceptable conduct
 
----
+**Security violations:** malicious code injection, credential harvesting, intentional backdoors, exploits deployed against contributors, unauthorized access attempts, tampering with audit infrastructure, and bypassing permission systems without disclosure.
 
-# `> UNACCEPTABLE CONDUCT`
+**Technical dishonesty:** fabricated benchmarks, manipulated telemetry, falsified performance claims, misleading hardware disclosures, plagiarism, deliberately deceptive documentation, and presenting AI-generated code as human-authored core runtime logic. Peridot is built around verifiability, and false claims damage that.
 
-The following behavior is considered incompatible with the Peridot project and community.
+**Community abuse:** harassment, intimidation, personal attacks, hate speech, discrimination, doxxing, sustained hostile conduct, and trolling meant to derail technical discussion. Disagreement is fine. Hostility is not.
 
----
+**Sovereignty violations:** hidden telemetry, undisclosed cloud routing, deceptive data collection, covert analytics and deliberately obscured execution behavior. Contributors who try to introduce these without explicit disclosure may be removed from the project permanently.
 
-## Security Violations
+## Contributor expectations
 
-- malicious code injection
-- credential harvesting
-- intentional backdoors
-- exploit deployment against contributors
-- unauthorized access attempts
-- tampering with audit infrastructure
-- bypassing permission systems without disclosure
+Contributors who change core systems should keep the code readable and auditable, behavior deterministic where practical, dependencies transparent, and security in mind.
 
----
+A change that affects inference behavior, telemetry, permission handling, authentication, logging, benchmarking or orchestration should document what changed, why, and its operational, security and hardware implications.
 
-## Technical Dishonesty
+## Benchmarking integrity
 
-- fabricated benchmarks
-- manipulated telemetry
-- falsified performance claims
-- misleading hardware disclosures
-- plagiarism without attribution
-- intentionally deceptive documentation
-- presenting AI-generated code as human-authored core runtime logic
+Benchmarks must reflect real-world execution. We do not accept cherry-picked synthetic runs, hidden overclock profiles, misleading token-throughput numbers, falsified latency measurements, undisclosed hardware acceleration or manipulated VRAM reporting.
 
-Peridot's architecture is built around verifiability.
+When you publish results, disclose the hardware, quantization level, runtime backend, operating system, relevant optimization flags, and any thermal or power limits. The ARPM suite (see [`BENCHMARKING.md`](../../benchmarking/BENCHMARKING.md)) exists to make runs reproducible.
 
-False claims damage the integrity of the entire ecosystem.
+## Security disclosure
 
----
-
-## Community Abuse
-
-- harassment
-- intimidation
-- personal attacks
-- hate speech
-- discriminatory behavior
-- doxxing
-- sustained hostile conduct
-- malicious trolling intended to derail technical discussion
-
-Disagreement is acceptable.
-
-Hostility is not.
-
----
-
-## Sovereignty Violations
-
-Peridot explicitly rejects:
-- hidden telemetry
-- undisclosed cloud routing
-- deceptive data collection
-- covert analytics
-- intentionally obscured execution behavior
-
-Contributors attempting to introduce such mechanisms without explicit disclosure may be permanently removed from the project.
-
----
-
-# `> CONTRIBUTOR EXPECTATIONS`
-
-Contributors modifying core systems are expected to maintain:
-- code readability
-- auditability
-- deterministic behavior where practical
-- transparent dependency usage
-- security awareness
-- reproducible implementation logic
-
-Changes affecting:
-- inference behavior
-- telemetry systems
-- permission handling
-- authentication
-- logging
-- benchmarking
-- orchestration
-
-should include clear documentation explaining:
-- what changed
-- why it changed
-- operational impact
-- security implications
-- hardware implications
-
----
-
-# `> BENCHMARKING INTEGRITY`
-
-Peridot benchmarks must reflect real-world execution.
-
-The project does not permit:
-- synthetic cherry-picking
-- hidden overclock profiles
-- misleading token throughput reporting
-- falsified latency measurements
-- undisclosed hardware acceleration
-- manipulated VRAM reporting
-
-When publishing benchmark results, contributors should disclose:
-- hardware configuration
-- quantization level
-- runtime backend
-- operating system
-- relevant optimization flags
-- thermal or power constraints if applicable
-
-ARPM exists to standardize reproducible validation.
-
----
-
-# `> SECURITY DISCLOSURE`
-
-Security research is welcome.
-
-Responsible disclosure is expected.
-
-If you discover:
-- privilege escalation paths
-- authentication weaknesses
-- remote execution vectors
-- sandbox escapes
-- audit bypasses
-- permission layer flaws
-- inference isolation failures
-
-report them privately before public disclosure.
-
-Contact:
+Security research is welcome. If you find a privilege escalation path, authentication weakness, remote execution vector, sandbox escape, audit bypass, permission-layer flaw or inference isolation failure, report it privately before disclosing it publicly:
 
 ```text
 uncoalesced@gmail.com
 ```
 
-Do not publish active exploits targeting users before remediation is available.
+Do not publish active exploits that target users before a fix is available. [`SECURITY.md`](../../SECURITY.md) has the full policy.
 
----
+## Enforcement
 
-# `> ENFORCEMENT`
+Maintainers may reject contributions, remove discussions or deceptive benchmark submissions, revoke collaboration access, and permanently ban participants whose behavior is malicious, deceptive or abusive. How long someone has contributed, or how visible they are, does not exempt them.
 
-Project maintainers reserve the right to:
-- reject contributions
-- remove discussions
-- revoke collaboration access
-- block malicious actors
-- remove deceptive benchmark submissions
-- permanently ban hostile participants
+Peridot is not a sanitized corporate discussion space. Strong technical disagreement, direct criticism and architectural disputes are acceptable, and evidence-driven argument is encouraged. Bad-faith hostility, deception, harassment, ideological spam, performative outrage and malicious disruption are not.
 
-when behavior is determined to be:
-- malicious
-- deceptive
-- destructive
-- abusive
-- intentionally destabilizing
+## Open architecture
 
-Enforcement decisions prioritize:
-- ecosystem integrity
-- contributor safety
-- technical trustworthiness
-- operational security
+Peridot supports independent forks, subsystem replacement, custom constitutions, modified safety boundaries, alternative inference backends and experimental orchestration layers. You can disagree with an implementation decision without being treated as an adversary.
 
-over public visibility or contributor status.
+## AI usage
 
----
+AI-assisted tooling is allowed. Core runtime architecture, security systems, orchestration logic and benchmark claims must stay understandable and reviewable by humans. Disclose it when AI-generated code materially contributes to infrastructure, benchmarking, orchestration, automation or security-sensitive functionality. Generating code you do not understand is discouraged.
 
-# `> MODERATION PHILOSOPHY`
+## License
 
-Peridot is not engineered to be a sanitized corporate discussion space.
-
-Strong technical disagreement is expected.
-
-Direct criticism is acceptable.
-
-Architectural disputes are acceptable.
-
-Evidence-driven argument is encouraged.
-
-However:
-- bad-faith hostility
-- deception
-- harassment
-- ideological spam
-- performative outrage
-- malicious disruption
-
-are not protected forms of participation.
-
----
-
-# `> OPEN ARCHITECTURE`
-
-Peridot supports:
-- independent forks
-- subsystem replacement
-- custom constitutions
-- modified safety boundaries
-- alternative inference backends
-- experimental orchestration layers
-
-The project intentionally preserves operator freedom.
-
-Contributors may disagree with implementation decisions without being treated as adversaries.
-
----
-
-# `> AI USAGE POLICY`
-
-AI-assisted tooling is permitted.
-
-However:
-
-Core runtime architecture, security systems, orchestration logic, and benchmark claims must remain understandable, auditable, and reviewable by humans.
-
-Contributors should clearly disclose when AI-generated code materially contributes to:
-- infrastructure
-- benchmarking
-- orchestration
-- automation systems
-- security-sensitive functionality
-
-Opaque code generation without understanding the resulting implementation is discouraged.
-
----
-
-# `> LICENSE COMPATIBILITY`
-
-Participation in this repository constitutes acknowledgment that:
-- the project is MIT licensed
-- forks are permitted
-- derivative work is permitted
-- commercial usage is permitted
-
-unless otherwise specified within individual components.
-
----
-
-# `> FINAL PRINCIPLE`
-
-Peridot exists because modern AI systems increasingly normalize:
-- surveillance
-- dependency
-- opacity
-- centralized control
-
-This project rejects that model.
-
-```text
-Your hardware.
-Your intelligence.
-Your authority.
-```
-
-Act accordingly.
-
----
+By taking part you acknowledge that the project is MIT licensed, and that forks, derivative work and commercial use are permitted unless an individual component says otherwise.
 
 <div align="center">
 
-`PERIDOT COMMUNITY PROTOCOL` · `v1.3`
-
 **Engineered by uncoalesced**
-
-*Transparency over opacity.*  
-*Control over dependency.*  
-*Sovereignty over surveillance.*
 
 </div>

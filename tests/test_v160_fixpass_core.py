@@ -323,3 +323,34 @@ def test_health_reports_model(srv):
     srv.llm = ScriptedLLM("x")
     resp = srv.health_check()
     assert resp[0]["model"] == "unit-test.gguf" and resp[1] == 200
+
+
+class SlowLLM:
+    """Streams a chunk every 10 ms for up to 5 s unless cancelled."""
+
+    is_loaded = True
+
+    def __init__(self):
+        self.sent = 0
+
+    def token_count(self, _text):
+        return 3
+
+    def generate(self, prompt, **kw):
+        import time
+        for i in range(500):
+            kw["on_chunk"](f"t{i} ")
+            self.sent += 1
+            time.sleep(0.01)
+        raise AssertionError("generation was not cancelled")
+
+
+def test_dropped_stream_stops_generation_and_frees_the_engine(srv):
+    srv.llm = SlowLLM()
+    gen = srv.ask_stream().body
+    assert "delta" in json.loads(next(gen))
+    gen.close()  # what Werkzeug does when the client hangs up
+
+    assert srv.inference_lock.acquire(timeout=5), "engine still locked after the client left"
+    srv.inference_lock.release()
+    assert srv.llm.sent < 500

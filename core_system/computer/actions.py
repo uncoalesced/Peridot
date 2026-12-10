@@ -15,6 +15,8 @@ key names, over-long text and long waits with ValueError.
 from dataclasses import dataclass
 from typing import Optional, Tuple, Union
 
+from core_system.computer.backend import require_enabled
+
 MAX_TEXT = 2000
 MAX_WAIT_S = 10.0
 MAX_CLICKS = 3
@@ -183,6 +185,7 @@ PARSERS = {
 
 def from_tool_call(name: str, args) -> Action:
     """Parse one model tool call into an Action; ValueError on anything off."""
+    require_enabled()
     if name not in PARSERS:
         raise ValueError(f"Unknown computer tool: {name!r}")
     if args is None:

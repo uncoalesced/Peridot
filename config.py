@@ -7,10 +7,8 @@
 # -----------------------------------------------------------------------------
 
 import os
-import sys
 import logging
 import secrets
-import subprocess
 import time
 from pathlib import Path
 import psutil
@@ -33,26 +31,12 @@ def _detect_total_vram_mb() -> int:
     UI): measured 2026-09-25, nvidia-smi took ~1.7s per call vs ~0.1s for NVML.
     """
     try:
-        import pynvml
-        pynvml.nvmlInit()
-        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-        return int(pynvml.nvmlDeviceGetMemoryInfo(handle).total // (1024 * 1024))
+        # Single NVML -> nvidia-smi probe shared with core_system.hardware (never raises).
+        from core_system.hardware import probe_nvidia
+        gpu = probe_nvidia()
+        return round(gpu["vram_total_gb"] * 1024) if gpu else 0
     except Exception:
-        pass
-    try:
-        # Safe subprocess call without shell=True
-        cmd = ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"]
-        kwargs = {"stderr": subprocess.DEVNULL}
-        # Windows NT only: use CREATE_NO_WINDOW to suppress console window
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        output = subprocess.check_output(cmd, **kwargs).decode().strip()
-        if output:
-            # Take the first GPU's VRAM (in MB)
-            return int(output.split('\n')[0])
-    except (subprocess.CalledProcessError, FileNotFoundError, ValueError, IndexError):
-        pass
-    return 0
+        return 0
 
 def _get_model_size_mb(model_path: Path) -> int:
     """Get model size in MB: the file, or a HF folder's *.safetensors shards."""
@@ -127,10 +111,32 @@ def _calculate_context_length(total_vram_mb: int) -> int:
 _TOTAL_VRAM_MB: int = _detect_total_vram_mb()
 _TOTAL_VRAM_GB: float = _TOTAL_VRAM_MB / 1024.0
 
+def _env_num(kind, name: str, default):
+    """Parse env var `name` as kind (int/float); a bad value warns and falls back to default."""
+    raw = os.getenv(name)
+    if raw is not None:
+        try:
+            return kind(raw.strip())
+        except ValueError:
+            logger.warning(f"{name}={raw!r} is not a valid {kind.__name__}; using default {default}.")
+    return kind(default)
+
+
+def _env_int(name: str, default) -> int:
+    return _env_num(int, name, default)
+
+
+def _env_float(name: str, default) -> float:
+    return _env_num(float, name, default)
+
+
 # -----------------------------------------------------------------------------
 # ENVIRONMENT BOOTSTRAP
 # -----------------------------------------------------------------------------
-load_env(Path(__file__).parent / ".env", override=True)
+# Real environment variables win over .env (override=False). Anything that must
+# change the config in a running process passes it explicitly instead, e.g.
+# ui.spawn_server() sets ACTIVE_MODEL_NAME in the child's env after a model swap.
+load_env(Path(__file__).parent / ".env")
 
 # -----------------------------------------------------------------------------
 # SOVEREIGNTY LOCK (v1.5.4)
@@ -240,7 +246,7 @@ elif _provisional_layers is not None:
 else:
     _default_gpu_layers = _calculate_gpu_layers(_MODEL_SIZE_MB, _TOTAL_VRAM_MB)
 
-GPU_LAYERS: int = int(os.getenv("GPU_LAYERS", str(_default_gpu_layers)))
+GPU_LAYERS: int = _env_int("GPU_LAYERS", str(_default_gpu_layers))
 
 # CONTEXT_LENGTH: Auto-calculate based on total VRAM
 # Measured context windows per model, by VRAM size, overriding the generic
@@ -263,21 +269,20 @@ if _measured_context and os.getenv("KV_CACHE_TYPE", "f16") == "f16":
     # The table was measured with q8_0 KV; f16 roughly doubles the attention KV
     # (27B f16: 8k 7006MB, 16k 7510MB -- 16k would leave only ~640MB).
     _measured_context //= 2
-CONTEXT_LENGTH: int = int(os.getenv(
-    "CONTEXT_LENGTH", str(_measured_context or _calculate_context_length(_TOTAL_VRAM_MB))
-))
+CONTEXT_LENGTH: int = _env_int(
+    "CONTEXT_LENGTH", _measured_context or _calculate_context_length(_TOTAL_VRAM_MB))
 
-MAX_TOKENS: int = int(os.getenv("MAX_TOKENS", "1024"))
+MAX_TOKENS: int = _env_int("MAX_TOKENS", "1024")
 # Decode threads = physical cores (hyperthreads contend for the same FPUs and
 # slow token generation); batch/prefill threads may use every logical core.
 _PHYSICAL_CORES: int = psutil.cpu_count(logical=False) or os.cpu_count() or 8
-THREADS: int = int(os.getenv("THREADS", str(_PHYSICAL_CORES)))
-THREADS_BATCH: int = int(os.getenv("THREADS_BATCH", str(os.cpu_count() or _PHYSICAL_CORES)))
-BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "1024"))
+THREADS: int = _env_int("THREADS", str(_PHYSICAL_CORES))
+THREADS_BATCH: int = _env_int("THREADS_BATCH", str(os.cpu_count() or _PHYSICAL_CORES))
+BATCH_SIZE: int = _env_int("BATCH_SIZE", "1024")
 # Physical micro-batch per GPU launch. Smaller than BATCH_SIZE shrinks the CUDA
 # compute buffer, leaving VRAM for layers/KV. Tuned by
 # `python -m benchmarking.benchmark_decode_rate --sweep`.
-UBATCH_SIZE: int = int(os.getenv("UBATCH_SIZE", "512"))
+UBATCH_SIZE: int = _env_int("UBATCH_SIZE", "512")
 # KV cache precision: f16 | q8_0 | q4_0 (quantized needs flash attention, which
 # the provider always enables). Default f16: measured 2026-09-25, q8_0 costs no
 # speed (23.2 vs 23.5 t/s) but on the 1.6-bit Qwen3.8-27B-UD-IQ1_S it made the
@@ -293,22 +298,27 @@ KV_CACHE_TYPE: str = os.getenv("KV_CACHE_TYPE", "f16")
 # history suggests and reproduces it deterministically (observed 2026-08-20 as
 # repeated empty <think></think> / bare [KERNEL_RESPONSE] turns). Values below
 # are Qwen's published recommendations for thinking mode.
-TEMPERATURE: float = float(os.getenv("TEMPERATURE", "0.6"))
-TOP_P: float = float(os.getenv("TOP_P", "0.95"))
-TOP_K: int = int(os.getenv("TOP_K", "20"))
+TEMPERATURE: float = _env_float("TEMPERATURE", "0.6")
+TOP_P: float = _env_float("TOP_P", "0.95")
+TOP_K: int = _env_int("TOP_K", "20")
 # Qwen recommends no repeat penalty for thinking models: 1.1 penalises the
 # tokens the reasoning just used, which the answer then needs to repeat.
 from core_system.prompting.constitution import model_supports_thinking  # noqa: E402 - stdlib-only module
-REPEAT_PENALTY: float = float(os.getenv(
-    "REPEAT_PENALTY", "1.0" if model_supports_thinking(MODEL_PATH) else "1.1"))
+REPEAT_PENALTY: float = _env_float(
+    "REPEAT_PENALTY", "1.0" if model_supports_thinking(MODEL_PATH) else "1.1")
 
 # --- NETWORK & SECURITY ---
 SERVER_HOST: str = os.getenv("SERVER_HOST", "127.0.0.1")
-SERVER_PORT: int = int(os.getenv("SERVER_PORT", "5000"))
-SHUTDOWN_TIMEOUT: int = int(os.getenv("SHUTDOWN_TIMEOUT", "2"))
+SERVER_PORT: int = _env_int("SERVER_PORT", "5000")
+SHUTDOWN_TIMEOUT: int = _env_int("SHUTDOWN_TIMEOUT", "2")
 
-AI_SERVER_URL: str = f"http://{SERVER_HOST}:{SERVER_PORT}/ask"
-SHUTDOWN_URL: str = f"http://{SERVER_HOST}:{SERVER_PORT}/shutdown"
+def server_url(path: str = "") -> str:
+    """Base URL of the local engine, plus an optional path ("/ask", "ask" or "")."""
+    return f"http://{SERVER_HOST}:{SERVER_PORT}" + (("/" + path.lstrip("/")) if path else "")
+
+
+AI_SERVER_URL: str = server_url("/ask")
+SHUTDOWN_URL: str = server_url("/shutdown")
 
 # --- CRYPTOGRAPHIC HANDSHAKE ---
 # Generate secure API key on first boot if missing
@@ -367,8 +377,8 @@ API_KEY: str = os.getenv("API_KEY")
 os.environ["PERIDOT_AUTH_TOKEN"] = API_KEY
 
 # --- MEDICAL RESEARCH CLUSTER (FAH v8) ---
-RESEARCH_IDLE_THRESHOLD: int = int(os.getenv("RESEARCH_IDLE_THRESHOLD", "30")) # Time (s) before VRAM yields
-RESEARCH_CHECK_INTERVAL: int = int(os.getenv("RESEARCH_CHECK_INTERVAL", "10")) # Polling rate (s)
+RESEARCH_IDLE_THRESHOLD: int = _env_int("RESEARCH_IDLE_THRESHOLD", "30") # Time (s) before VRAM yields
+RESEARCH_CHECK_INTERVAL: int = _env_int("RESEARCH_CHECK_INTERVAL", "10") # Polling rate (s)
 
 # ZAT-SCS predictive preemption (always-on mic RMS stream + global keyboard hook
 # at 10Hz, pre-warming the GPU before a prompt is sent). Opt-in: with the
@@ -396,3 +406,12 @@ if _provisional_layers is not None and "GPU_LAYERS" not in os.environ:
         "(auto-heuristic unvalidated for this quant/size). Not benchmarked. "
         "Override with the GPU_LAYERS env var if you have VRAM headroom."
     )
+
+# -----------------------------------------------------------------------------
+# VAULT / CHAT MEMORY (A18)
+# -----------------------------------------------------------------------------
+# L2 distance cutoff on unit-norm MiniLM vectors (cos = 1 - d^2/2): 1.1 ~ cos 0.40.
+# Hits beyond it are dropped. Tuning on real PDFs is left to the operator.
+VAULT_MAX_DISTANCE: float = _env_float("VAULT_MAX_DISTANCE", 1.1)
+# Delete chat sessions not updated for N days at ledger start-up; 0 = off.
+CHAT_RETENTION_DAYS: int = _env_int("CHAT_RETENTION_DAYS", 0)

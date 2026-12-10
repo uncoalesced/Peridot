@@ -14,6 +14,8 @@ import numpy as np
 
 logger = logging.getLogger("Peridot-ZAT")
 
+KEY_WINDOW_S = 2.0  # keystrokes older than this are ignored
+
 
 def detect_session_type() -> str:
     """
@@ -102,8 +104,13 @@ class KeyboardTracker:
             self.keystroke_timestamps.pop(0)
 
     def calculate_acceleration(self) -> float:
-        if not self.available or len(self.keystroke_timestamps) < 2:
+        if not self.available:
             return 0.0
-        intervals = np.diff(self.keystroke_timestamps)
+        # Only keystrokes from the last KEY_WINDOW_S count; stale ones are stillness.
+        cutoff = time.time() - KEY_WINDOW_S
+        recent = [t for t in self.keystroke_timestamps if t >= cutoff]
+        if len(recent) < 2:
+            return 0.0
+        intervals = np.diff(recent)
         avg_interval = np.mean(intervals) if len(intervals) > 0 else 1.0
         return min(1.0, 1.0 / (avg_interval + 1e-6))

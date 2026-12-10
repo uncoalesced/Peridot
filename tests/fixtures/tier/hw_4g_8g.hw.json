@@ -1,0 +1,11 @@
+{
+ "backend": "cuda",
+ "compute_cap": "7.5",
+ "name": "NVIDIA GeForce GTX 1650",
+ "nvme": true,
+ "ram_avail_gb": 5.5,
+ "ram_total_gb": 8.0,
+ "vendor": "NVIDIA",
+ "vram_free_gb": 3.5,
+ "vram_total_gb": 4.0
+}

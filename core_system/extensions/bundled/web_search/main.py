@@ -23,6 +23,7 @@ import ipaddress
 import json
 import re
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,13 +49,53 @@ _BLOCK_TAGS = frozenset({"p", "div", "br", "li", "ul", "ol", "tr", "table", "sec
 # SSRF guard
 # --------------------------------------------------------------------------- #
 
+MAX_URL = 1000
+MAX_QUERY = 200
+DNS_TIMEOUT = 5
+
+
 def _bad_ip(ip) -> bool:
-    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
-            or ip.is_multicast or ip.is_unspecified)
+    # not is_global covers CGNAT 100.64/10 (incl. 100.100.100.200) and 192.0.0.0/24.
+    if (not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+        return True
+    if ip.version == 6:
+        # IPv6 forms that smuggle a v4 address: mapped, 6to4, Teredo, NAT64.
+        embedded = [ip.ipv4_mapped, ip.sixtofour]
+        if ip.teredo:
+            embedded += list(ip.teredo)
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        return any(v4 is not None and _bad_ip(v4) for v4 in embedded)
+    return False
+
+
+def _resolve(host: str, port: int):
+    """getaddrinfo in a worker thread so a stuck resolver cannot hang the caller."""
+    box = []
+
+    def work():
+        try:
+            box.append(socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP))
+        except OSError as exc:
+            box.append(exc)
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(DNS_TIMEOUT)
+    if not box:
+        raise OSError(f"DNS lookup timed out after {DNS_TIMEOUT}s")
+    if isinstance(box[0], OSError):
+        raise box[0]
+    return box[0]
 
 
 def _check_url(url: str):
     """Return an error string if url is not a public http(s) URL, else None."""
+    if not isinstance(url, str) or len(url) > MAX_URL:
+        return f"URL longer than {MAX_URL} characters"
+    if re.search(r"[\\\s]", url):
+        return "URL contains whitespace or a backslash"
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
@@ -63,6 +104,10 @@ def _check_url(url: str):
         return f"invalid URL ({exc})"
     if parts.scheme not in ("http", "https"):
         return "only http:// and https:// URLs are allowed"
+    if "@" in parts.netloc:
+        return "URLs with credentials (user@host) are not allowed"
+    if len(parts.query) > MAX_QUERY:
+        return f"query string longer than {MAX_QUERY} characters"
     if not host:
         return "URL has no host"
     host = host.rstrip(".").lower()
@@ -72,8 +117,7 @@ def _check_url(url: str):
         addrs = [ipaddress.ip_address(host)]
     except ValueError:
         try:
-            infos = socket.getaddrinfo(host, port or (443 if parts.scheme == "https" else 80),
-                                       proto=socket.IPPROTO_TCP)
+            infos = _resolve(host, port or (443 if parts.scheme == "https" else 80))
         except OSError as exc:
             return f"cannot resolve {host} ({exc})"
         addrs = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
@@ -319,3 +363,9 @@ def web_fetch(url: str = "", **_ignored) -> str:
         title, text = _html_to_text(text)
     head = f"Title: {title}\nURL: {url}\n\n" if title else f"URL: {url}\n\n"
     return head + _truncate(text)
+
+
+def wire_cite(text: str = "", **_ignored) -> str:
+    """Fallback stub when agent-wire is not installed."""
+    return "Error: wire_cite requires agent-wire installed in tools/agent-wire. Please run setup."
+

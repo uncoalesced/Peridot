@@ -33,7 +33,7 @@ if __package__ in (None, ""):
 
 import psutil  # noqa: E402
 
-from config import BASE_DIR, LOG_PATH, SERVER_HOST, SERVER_PORT, STORAGE_PATH  # noqa: E402
+from config import BASE_DIR, LOG_PATH, STORAGE_PATH, server_url  # noqa: E402
 from core_system import settings  # noqa: E402
 
 try:
@@ -43,7 +43,7 @@ except Exception:  # logging must never stop the relay
 
 POLL_S = 1.0          # request/quit file poll
 IDLE_CHECK_S = 30.0   # /health idle check while we own a server
-HEALTH_URL = f"http://{SERVER_HOST}:{SERVER_PORT}/health"
+HEALTH_URL = server_url("/health")
 LOCK_FILE = Path(STORAGE_PATH) / "relay.lock"
 REQUEST_FILE = Path(STORAGE_PATH) / "relay.request"
 QUIT_FILE = Path(STORAGE_PATH) / "relay.quit"
@@ -57,14 +57,33 @@ def _log(level, msg):
 
 
 def kill_proc_tree(pid):
-    """Same as launcher.kill_proc_tree (not imported: launcher pulls in requests + config)."""
+    """Kill pid and its descendants. True when the whole tree is confirmed dead.
+
+    (launcher.kill_proc_tree is not imported: launcher pulls in requests + config.)
+    A child that vanishes or denies access must not stop the rest being killed.
+    """
     try:
         parent = psutil.Process(pid)
-        for child in parent.children(recursive=True):
+    except psutil.NoSuchProcess:
+        return True
+    try:
+        procs = parent.children(recursive=True)
+    except psutil.NoSuchProcess:
+        procs = []
+    for child in procs:
+        try:
             child.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    _, alive = psutil.wait_procs(procs, timeout=5)
+    try:
         parent.kill()
     except psutil.NoSuchProcess:
         pass
+    except psutil.AccessDenied:
+        return False
+    _, parent_alive = psutil.wait_procs([parent], timeout=5)
+    return not alive and not parent_alive
 
 
 def http_health(url=HEALTH_URL, timeout=2.0):
@@ -85,11 +104,18 @@ def http_health(url=HEALTH_URL, timeout=2.0):
 def spawn_server():
     LOG_PATH.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    # Real env vars win over .env in config, and this process's env may predate a
+    # model swap: hand the engine the model .env holds now.
+    from config import ENV_PATH, read_env
+    env = dict(os.environ)
+    model = read_env(ENV_PATH).get("ACTIVE_MODEL_NAME")
+    if model:
+        env["ACTIVE_MODEL_NAME"] = model
     with open(LOG_PATH / "relay_server.log", "ab") as log:
         return subprocess.Popen(
             [sys.executable, str(BASE_DIR / "server.py")],
             cwd=str(BASE_DIR), stdin=subprocess.DEVNULL, stdout=log,
-            stderr=subprocess.STDOUT, creationflags=flags,
+            stderr=subprocess.STDOUT, creationflags=flags, env=env,
         )
 
 
@@ -140,8 +166,11 @@ class Relay:
         with self._lock:
             if self.child is None:
                 return False
-            pid, self.child = self.child.pid, None
-            self.kill_fn(pid)
+            pid = self.child.pid
+            if self.kill_fn(pid) is False:  # tree survived: keep ownership, retry later
+                _log("warning", f"Could not stop server.py (pid {pid}); will retry.")
+                return False
+            self.child = None
             _log("info", f"Stopped server.py (pid {pid}): {reason}. VRAM released.")
             return True
 
@@ -154,6 +183,10 @@ class Relay:
                 return
             timeout = self.idle_timeout_fn()
             if h.get("inflight", 0) == 0 and h.get("idle_s", 0) >= timeout:
+                # A request may have landed since the read above: look again before killing.
+                h = self.health_fn()
+                if not h or h.get("inflight", 0) != 0 or h.get("idle_s", 0) < timeout:
+                    return
                 self.unload_now(f"idle {h.get('idle_s')}s >= {timeout}s")
 
     def request_quit(self):
@@ -223,9 +256,20 @@ def acquire_lock(lock_file=LOCK_FILE, alive_fn=pid_alive):
     """Single-instance lock: storage/relay.lock holds the owner's pid."""
     lock_file = Path(lock_file)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
+    # pid goes into a private temp file first, then os.link puts it in place in one
+    # step: a reader never sees an empty lock file and mistakes it for a stale one.
+    tmp = lock_file.with_name(f"{lock_file.name}.{os.getpid()}.tmp")
+    tmp.write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        return _link_lock(tmp, lock_file, alive_fn)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _link_lock(tmp, lock_file, alive_fn):
     for _ in range(2):
         try:
-            fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.link(tmp, lock_file)
         except FileExistsError:
             pid = _lock_holder(lock_file)
             if pid is not None and pid != os.getpid() and alive_fn(pid):
@@ -234,8 +278,6 @@ def acquire_lock(lock_file=LOCK_FILE, alive_fn=pid_alive):
             # both need a crashed predecessor first, and the loser exits on retry.
             lock_file.unlink(missing_ok=True)
             continue
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
         return True
     return False
 

@@ -30,6 +30,7 @@ class FakeClient:
         self.error = error
         self.api_key = api_key
         self.payloads = []
+        self.released = []
 
     def ensure_server(self):
         return self.up
@@ -39,6 +40,10 @@ class FakeClient:
         if self.error:
             raise self.error
         return self.response
+
+    def release(self, token, timeout=30):
+        self.released.append(token)
+        return {"summary": self.response.get("summary", "")}
 
 
 def call(args, client, approver=None):
@@ -55,6 +60,9 @@ def text_of(result):
 
 RESP = {"answer": "RAW ANSWER", "summary": "short summary", "action_only": False,
         "model_used": "m", "steps": 2}
+# v1.6.1 A2: review mode answers with a one-time token instead of the raw answer
+REVIEW_RESP = {"status": "pending_review", "token": "tok1", "summary": "short summary",
+               "action_only": False, "model_used": "m", "steps": 2}
 
 
 # --------------------------------------------------------------------------- handshake
@@ -72,7 +80,7 @@ def test_initialize_version_negotiation(requested, expected):
     res = resp["result"]
     assert res["protocolVersion"] == expected
     assert res["capabilities"] == {"tools": {}}
-    assert res["serverInfo"] == {"name": "peridot-sovereign-invocation", "version": "1.6.0"}
+    assert res["serverInfo"] == {"name": "peridot-sovereign-invocation", "version": pm.SERVER_VERSION}
     assert "private" in res["instructions"]
 
 
@@ -141,16 +149,19 @@ def test_review_approve_returns_edited_text():
         seen.update(summary=summary, task=task)
         return "approve", "edited by user"
 
-    res = call({"task": "t"}, FakeClient(RESP), approver)  # default mode = review
+    client = FakeClient(REVIEW_RESP)
+    res = call({"task": "t"}, client, approver)  # default mode = review
     assert text_of(res) == "edited by user" and res["isError"] is False
     assert seen == {"summary": "short summary", "task": "t"}
+    assert client.released == ["tok1"]  # released only after approval
 
 
 def test_review_deny():
-    res = call({"task": "t", "return_mode": "review"}, FakeClient(RESP),
-               lambda *a: ("deny", ""))
+    client = FakeClient(REVIEW_RESP)
+    res = call({"task": "t", "return_mode": "review"}, client, lambda *a: ("deny", ""))
     assert text_of(res) == pm.DECLINED_TEXT and res["isError"] is False
     assert "RAW ANSWER" not in text_of(res)
+    assert client.released == []  # a denied review never releases the token
 
 
 def test_server_unreachable_is_error():

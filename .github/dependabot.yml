@@ -13,3 +13,7 @@ updates:
       # The engine is a native build pinned by commit
       # (scripts/build_llama_cpp_python.ps1); pip bumps would replace it.
       - dependency-name: "llama-cpp-python"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

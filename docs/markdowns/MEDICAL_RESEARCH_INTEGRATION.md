@@ -2,277 +2,45 @@
 
 # PERIDOT | MEDICAL RESEARCH INTEGRATION
 
-### Folding@Home Runtime Integration — v1.5.4-STABLE
-
-*Inference First. Distributed Compute Second.*
+*Inference first. Distributed compute second.*
 
 </div>
 
----
+When the GPU is idle, Peridot can hand it to the Folding@Home (FAH) v8 client to donate compute to disease research (cancer, Alzheimer's, Parkinson's). It is off until you enable it. Peridot works the same without it.
 
-# `> OVERVIEW`
+Inference always wins. The kernel talks to the FAH client over its local websocket, `127.0.0.1` port `7396`, and pauses folding the moment a prompt arrives. We measured about 21ms to dispatch the pause and under 510ms for the full VRAM handoff.
 
-The Medical Research Module utilizes the Folding@Home (FAH) v8 Client to donate idle GPU compute toward disease research:
-- Cancer
-- Alzheimer's
-- Parkinson's
+## Controls
 
----
-
-## Critical Architecture Rule
-
-The Peridot Neural Engine is sovereign.
-
-Inference always takes absolute priority.
-
-To enforce this, the module communicates directly with the FAH client through local WebSockets:
+Enable and disable it from the chat box:
 
 ```text
-Port 7396
+/research enable
+/research disable
+/research status
 ```
 
-This architecture enables:
-- sub-21ms hardware handoff
-- direct VRAM arbitration
-- immediate pause signaling
+The commands call `POST /research/enable`, `POST /research/disable` and `GET /research/status` on the local server. `status` reports whether research is enabled, whether the kernel is currently folding, and free VRAM.
 
-The FAH client is paused the exact millisecond the user submits a prompt.
+## How the handoff works
 
----
+The VRAM state machine lives in `server.py`, to avoid IPC latency. It sends one JSON message, `{"cmd": "state", "state": "pause"}` or `"fold"`, over a minimal built-in websocket client (no `websocket-client` package since v1.6.1). It checks the socket table first, so it adds no delay when the FAH client is not running.
 
-# `> QUICK START`
+- **Idle to folding.** With research enabled and no activity for `RESEARCH_IDLE_THRESHOLD` seconds (default 30, set in `.env`), the server sends `fold` and the kernel enters `FAH_ACTIVE`.
+- **Prompt to inference.** A prompt moves the kernel to `INTERRUPT_WAIT`, then `VRAM_PURGE`. The server sends `pause` and polls VRAM every 100ms for up to 2.0 seconds. The handoff succeeds once more than 10MB has been reclaimed or more than 200MB is free, and generation starts.
+- **Failure.** If VRAM is not released in time, the kernel enters `PANIC`, the prompt is discarded and the request returns `503`. The diagrams are in [`failure_states.md`](../architecture/failure_states.md).
+- **Boot and disable.** The server sends `pause` at boot and whenever you disable research.
 
----
+The handoff reads VRAM through NVML, so it applies to NVIDIA GPUs only. Without NVML, Peridot runs without VRAM arbitration.
 
-## 1. Engine Initialization (`server.py`)
+## Troubleshooting
 
-The VRAM State Machine is localized entirely within:
+**Pause or fold commands have no effect.** Check that the FAH v8 client is installed, running and listening on port `7396`. If the port is not listening, Peridot skips the websocket call without raising an error.
 
-```text
-server.py
-```
-
-to prevent IPC latency.
-
-Add the following to the server boot sequence:
-
-```python
-from core_system.research import MedicalResearchModule
-
-# Initialize and mount to the Neural Engine
-research_module = MedicalResearchModule()
-
-if research_module.enabled:
-    research_module.mount_to_engine()
-```
-
----
-
-## 2. Core Routing (`core.py`)
-
-Ensure the command router can trigger manual override states.
-
-```python
-def handle_research_command(args):
-    """Routes explicit user commands to the FAH WebSocket."""
-    if not args:
-        return research_module.get_telemetry()
-    elif args[0] == 'enable':
-        return research_module.enable()
-    elif args[0] == 'disable':
-        return research_module.disable()
-    elif args[0] == 'stats':
-        return research_module.get_formatted_stats()
-    elif args[0] == 'force-fold':
-        return research_module.force_state("fold")
-    elif args[0] == 'force-pause':
-        return research_module.force_state("pause")
-
-# Register command
-command_registry['research'] = handle_research_command
-```
-
----
-
-# `> CONFIGURATION`
-
-## `medical_research_config.json`
-
-The module dynamically generates this file during first boot.
-
-```json
-{
-  "enabled": true,
-  "user": "uncoalesced_node",
-  "team": "267960",
-  "power_level": "full",
-  "websocket_port": 7396,
-  "handshake_timeout_ms": 50,
-  "total_uptime_hours": 12.5
-}
-```
-
----
-
-## Note
-
-```text
-Team 267960
-```
-
-is the designated collective identifier for uncoalesced nodes.
-
----
-
-# `> WEBSOCKET API REFERENCE`
-
-The `MedicalResearchModule` interacts with the FAH client using strict JSON payloads.
-
----
-
-## Hardware Handoff (The Context Loop)
-
-When:
-
-```text
-server.py
-```
-
-receives a:
-
-```text
-/ask
-```
-
-request, it must execute the pause payload before loading the Llama-3 KV Cache.
-
-```python
-# Inside the inference route
-def execute_inference(prompt):
-    # 1. Fire the WebSocket Pause Payload (21ms latency)
-    research_module.suspend_for_inference()
-
-    # 2. Allocate VRAM and Generate
-    response = llama_model.generate(prompt)
-
-    # 3. Release hardware back to FAH
-    research_module.resume_folding()
-
-    return response
-```
-
----
-
-## Stats Dictionary
-
-Telemetry is pulled synchronously from the WebSocket through:
-
-```text
-get_telemetry()
-```
-
-```python
-{
-    'status': 'ONLINE',
-    'state': 'PAUSED_FOR_INFERENCE', # or 'FOLDING'
-    'gpu': 'NVIDIA GeForce RTX 5050',
-    'vram_gb': 8.0,
-    'points_earned': 125000,
-    'current_project': 'Project 14536 (Cancer)',
-    'progress_percent': 42.5,
-    'latency_ms': 18
-}
-```
-
----
-
-# `> TROUBLESHOOTING`
-
----
-
-## 1. WebSocket Connection Refused
-
-If the engine throws:
-
-```text
-ConnectionRefusedError: [WinError 10061]
-```
-
-### Verify The Following
-
-- Ensure the F@H v8 Web Client is installed and actively running in the Windows background.
-- Verify:
-
-```text
-websocket_port
-```
-
-inside:
-
-```text
-medical_research_config.json
-```
-
-matches the active FAH client configuration.
-
-Default:
-
-```text
-7396
-```
-
----
-
-## 2. Pause/Fold Commands Ignored
-
-Since v1.6.1 Peridot talks to the FAH client's websocket with a small built-in
-client (no `websocket-client` package). If pause/fold commands have no effect,
-check that the FAH client (v8) is running and listening on the port above.
-
----
-
-## 3. VRAM Handoff Failure (CUDA OOM)
-
-If the LLM crashes with:
-
-```text
-CUDA out of memory
-```
-
-during inference:
-
-The FAH client did not release VRAM fast enough.
-
-Increase:
-
-```text
-handshake_timeout_ms
-```
-
-inside the configuration file from:
-
-```text
-50
-```
-
-to:
-
-```text
-150
-```
-
-This gives the FAH core additional time to gracefully pause before the LLM forcefully allocates the generation buffer.
-
----
+**CUDA out of memory during inference.** The FAH client did not release VRAM before the model tried to allocate. The wait is a fixed 2.0 seconds in `server.py`; there is no setting for it. Check that the FAH client is the v8 client and that nothing else is holding the GPU.
 
 <div align="center">
 
-`PERIDOT MEDICAL RESEARCH MODULE` · `v1.5.4`
-
 **Engineered by uncoalesced**
-
-*Distributed Compute.*  
-*Inference Sovereignty.*  
-*Hardware-Aware Orchestration.*
 
 </div>

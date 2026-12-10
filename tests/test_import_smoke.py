@@ -22,6 +22,7 @@ Each module is imported in a subprocess. A module that calls sys.exit(), aborts
 on a missing GPU, or blocks would otherwise take the whole test session with it.
 """
 
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -42,13 +43,15 @@ SKIP_DIRS = {
     "mcp",
     # Third-party upstream clones kept for porting (gitignored), not Peridot code.
     "mirror",
+    # Engines installed on demand (gitignored): binaries plus PolyStrata's own front end.
+    "tools",
 }
 
 # Modules that cannot be imported in a bare test process, with the reason.
 # Keep this list SHORT and justified -- it is the escape hatch that lets the
 # rest of the check be strict.
 EXPECTED_UNIMPORTABLE = {
-    # Binds a live GPU (pynvml init + sys.exit on NVMLError), asserts the
+    # Binds the GPU via NVML when present, asserts the
     # offline lock, opens SQLite, and loads the embedding model at import.
     # Exercised instead by tests/test_agent3_rag_mtbf.py against stubs.
     "server": "boots the kernel: NVML, SQLite and the embedder at import time",
@@ -91,6 +94,12 @@ ENV_DEPENDENT = {
        for m in ("core_system.memory.embedder",
                  "core_system.memory.ephemeral_cache",
                  "core_system.memory.vault")},
+    # Heavy optional deps that CI does not install.
+    **{m: (importlib.util.find_spec("torch") is None, "torch not installed")
+       for m in ("benchmarking.benchmark_memory_bandwidth",
+                 "benchmarking.benchmark_vram_hammer")},
+    "core_system.ears": (importlib.util.find_spec("speech_recognition") is None,
+                         "speech_recognition not installed"),
 }
 
 ALL_MODULES = _discover()

@@ -9,12 +9,12 @@ import time
 import os
 import warnings
 import logging
+import threading
 from pathlib import Path
 
 import numpy as np
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
-warnings.filterwarnings("ignore")
 logging.getLogger("sentence_transformers").setLevel(logging.ERROR)
 
 from sentence_transformers import SentenceTransformer
@@ -46,7 +46,9 @@ class EmbeddingEngine:
 
         try:
             # Hardcode to CPU. Do not allow PyTorch to autodetect the GPU.
-            self.model = SentenceTransformer(source, device='cpu')
+            with warnings.catch_warnings():  # scoped: never silence the whole process
+                warnings.simplefilter("ignore")
+                self.model = SentenceTransformer(source, device='cpu')
         except Exception as e:
             # Offline mode is not the bug -- a missing local model is. Fail with
             # an instruction instead of an SSL stack trace, and let the caller
@@ -57,10 +59,10 @@ class EmbeddingEngine:
                 f"python -m core_system.model_fetch --snapshot {EMBEDDER_REPO} "
                 f"\"{LOCAL_EMBEDDER_DIR}\""
             )
-            raise RuntimeError(
-                f"Embedding model not available offline. Run: "
-                f"python -m core_system.model_fetch --snapshot {EMBEDDER_REPO} \"{LOCAL_EMBEDDER_DIR}\""
-            ) from e
+            # Degrade, never raise at import: embed_* raise on use, callers fall back.
+            self.model = None
+            self._load_error = e
+            return
 
         elapsed = (time.time() - start_time) * 1000
         ghost.info(f"EMBEDDER | all-MiniLM-L6-v2 loaded from '{source}' in {elapsed:.2f}ms.")
@@ -69,11 +71,30 @@ class EmbeddingEngine:
     # search, L1 cache write). A tiny memo of recent queries makes the repeats
     # free for every caller without threading vectors through their APIs.
     _QUERY_MEMO_SIZE = 8
+    _memo_lock = threading.Lock()
+
+    @property
+    def available(self) -> bool:
+        return getattr(self, "model", None) is not None
+
+    @property
+    def max_seq_length(self):
+        """Model token limit (256 for MiniLM) or None when the model is missing."""
+        return getattr(getattr(self, "model", None), "max_seq_length", None)
+
+    def _require_model(self):
+        if not self.available:
+            raise RuntimeError(
+                "Embedding model not available offline. Run: "
+                f"python -m core_system.model_fetch --snapshot {EMBEDDER_REPO} \"{LOCAL_EMBEDDER_DIR}\""
+            )
 
     def embed_query(self, text: str) -> np.ndarray:
         """Embeds a single user prompt. Returns a 2D float32 numpy array."""
+        self._require_model()
         memo = self.__dict__.setdefault("_query_memo", {})
-        cached = memo.get(text)
+        with self._memo_lock:
+            cached = memo.get(text)
         if cached is not None:
             return cached.copy()  # callers may normalise in place
 
@@ -83,13 +104,15 @@ class EmbeddingEngine:
         elapsed = (time.time() - start_time) * 1000
         ghost.info(f"EMBEDDER | Query vectorised in {elapsed:.2f}ms.")
 
-        if len(memo) >= self._QUERY_MEMO_SIZE:
-            memo.pop(next(iter(memo)))  # oldest insertion
-        memo[text] = vector_2d
+        with self._memo_lock:
+            if len(memo) >= self._QUERY_MEMO_SIZE:
+                memo.pop(next(iter(memo)))  # oldest insertion
+            memo[text] = vector_2d
         return vector_2d.copy()
 
     def embed_documents(self, texts: list) -> np.ndarray:
         """Batch embed document chunks for the Layer 2 Persistent Vault."""
+        self._require_model()
         start_time = time.time()
         vectors = self.model.encode(texts, convert_to_numpy=True, show_progress_bar=False)
         vectors_2d = np.array(vectors, dtype=np.float32)

@@ -6,7 +6,7 @@ repos:
         args: ['--baseline', '.secrets.baseline']
         # Generated public HF model metadata (scripts/build_model_catalog.py);
         # repo ids read as high-entropy strings.
-        exclude: ^config/model_catalog\.json$
+        exclude: ^core_system/data/model_catalog\.json$
 
   # Enabled: the 101 pre-existing F-rule findings this hook was waiting on are
   # cleared, and `python -m ruff check .` now reports "All checks passed!".

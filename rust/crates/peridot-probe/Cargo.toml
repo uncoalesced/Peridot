@@ -1,0 +1,10 @@
+[package]
+name = "peridot-probe"
+description = "VRAM / RAM / NVMe probe matching core_system.hardware.detect_hardware()."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+peridot-planner = { path = "../peridot-planner" }

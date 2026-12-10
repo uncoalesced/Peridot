@@ -254,8 +254,15 @@ def scan(force=False):
         reg = _cache["reg"]
     # Approval is read live so approve()/revoke() never wait on a rescan.
     approved = settings.get("plugins.approved")
-    plugins = {n: dataclasses.replace(p, approved=approved.get(n) == p.hash)
-               for n, p in reg.plugins.items()}
+    # Re-hash from disk on every scan: the mtime/size cache must not vouch for approval,
+    # since an edit can keep both. Every dispatch goes through find_tool -> scan.
+    plugins = {}
+    for n, p in reg.plugins.items():
+        try:
+            h = plugin_hash(p.path)
+        except OSError:
+            h = ""
+        plugins[n] = dataclasses.replace(p, hash=h, approved=bool(h) and approved.get(n) == h)
     return Registry(dict(reg.skills), plugins, list(reg.errors))
 
 
@@ -286,8 +293,8 @@ def find_tool(tool_name):
 
 def approve(name):
     """Pin the plugin's current hash as approved. False if no such valid plugin."""
-    plugin = rescan().plugins.get(name)
-    if plugin is None:
+    plugin = rescan().plugins.get(name)  # forced rebuild + fresh hash
+    if plugin is None or not plugin.hash:
         return False
     approved = settings.get("plugins.approved")
     approved[name] = plugin.hash

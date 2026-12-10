@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "peridot-local"
-version = "1.6.1b0"
+version = "1.6.1"
 description = "A sovereign local kernel with dynamic hardware scaling."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"  # numpy 1.26.4 has no cp313 wheel
 authors = [
   { name="uncoalesced" }
 ]
@@ -29,7 +29,8 @@ dependencies = [
     "numpy",
     "sentence-transformers",
     "safetensors",
-    "PyMuPDF",
+    "pypdf",
+    "cryptography",  # pypdf AES for encrypted PDFs
     "huggingface_hub",
     "nvidia-ml-py",
     "psutil",
@@ -65,6 +66,23 @@ accel = [
     "pynput",
 ]
 
+[project.urls]
+Homepage = "https://github.com/uncoalesced/Peridot"
+Releases = "https://github.com/uncoalesced/Peridot/releases"
+
+[project.scripts]
+peridot = "launcher:main"
+
+[tool.setuptools]
+# Top-level modules live beside the packages, not inside one; without this the
+# wheel carries core_system/benchmarking only and the app cannot start.
+py-modules = ["main", "server", "ui", "core", "config", "launcher", "install_wizard"]
+
+[tool.setuptools.package-data]
+# Bundled plugin (manifest + code) and the constitution / model catalog that
+# core_system loads at runtime. Without this the wheel imports but is missing data.
+core_system = ["data/*.json", "extensions/bundled/**/*.py", "extensions/bundled/**/*.json", "extensions/bundled/**/*.md"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 # Explicit include: with only an exclude list, find_packages() also walked
@@ -86,6 +104,11 @@ exclude = ["llama.cpp", "venv", ".venv", "backups", ".temp"]
 # The pre-commit hook is enabled (see .pre-commit-config.yaml); the tree is
 # clean under these rules.
 select = ["F", "E9"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests import shared pytest fixtures from sibling modules; the fixture
+# parameter then "redefines" the import. That is how pytest works, not a bug.
+"tests/*" = ["F811"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,11 @@
+{
+ "backend": "cuda",
+ "compute_cap": "8.9",
+ "name": "NVIDIA GeForce RTX 4070",
+ "nvme": true,
+ "ram_avail_gb": 56.0,
+ "ram_total_gb": 64.0,
+ "vendor": "NVIDIA",
+ "vram_free_gb": 11.5,
+ "vram_total_gb": 12.0
+}

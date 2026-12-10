@@ -1,0 +1,84 @@
+{
+  "always_vram": {
+    "bytes": 2402869248,
+    "groups": {
+      "attention": 314572800,
+      "embd_output": 629145600,
+      "mtp": 51388416,
+      "norms": 689152,
+      "router": 83886080,
+      "shared_expert": 377487360,
+      "ssm": 945699840
+    }
+  },
+  "budget": {
+    "ram_mib": 10240,
+    "ram_reserve_mib": 1536,
+    "vram_mib": 7168,
+    "vram_overhead_mib": 512
+  },
+  "ctx": 32768,
+  "ctx_requested": 32768,
+  "experts": {
+    "cold_disk": 0,
+    "hot_vram": 107,
+    "llama_n_cpu_moe": 24,
+    "llama_vram_layers": 16,
+    "per_expert_slot_bytes": 41197120,
+    "warm_ram": 149
+  },
+  "hardware": {
+    "backend": "cuda",
+    "nvme": true,
+    "ram_avail_mib": 11776,
+    "vram_free_mib": 7680
+  },
+  "kv_bytes": 687177728,
+  "kv_type": "f16",
+  "layers": {
+    "cpu": 0,
+    "gpu": 40
+  },
+  "llama_flags": [
+    "-ngl",
+    "999",
+    "--n-cpu-moe",
+    "24",
+    "--override-tensor",
+    "(ngram|engram|per_layer_token_embd)=CPU",
+    "-fa",
+    "on",
+    "-c",
+    "32768",
+    "--spec-type",
+    "draft-mtp",
+    "--spec-draft-n-max",
+    "2",
+    "-np",
+    "1"
+  ],
+  "model": {
+    "family": "qwen4",
+    "moe": true,
+    "n_experts": 256,
+    "n_layers": 40,
+    "name": "Qwen4-35B-A3B UD-IQ2_XS"
+  },
+  "ple": {
+    "bytes": 11521249771,
+    "placement": "disk_mmap",
+    "tensors": 1
+  },
+  "schema": 1,
+  "strata_flags": [
+    "--expert-profile",
+    "--vram-pool",
+    "--kv",
+    "fp16"
+  ],
+  "usage": {
+    "ram_mib": 5854,
+    "vram_mib": 7150
+  },
+  "warnings": []
+}

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -89,6 +90,8 @@ class LlamaCppProvider(BaseInferenceProvider):
         self._supports_vision = supports_vision
         self._llm: Any = None
         self._last_finish_reason: str | None = None
+        # Serializes generate/unload: unload mid-stream would free the model under the decoder.
+        self._lock = threading.Lock()
 
     # --- lifecycle -----------------------------------------------------------
 
@@ -125,9 +128,12 @@ class LlamaCppProvider(BaseInferenceProvider):
             ggml_type = getattr(llama_cpp, f"GGML_TYPE_{self.kv_cache_type.upper()}", None)
             if ggml_type is None:
                 raise ProviderLoadError(f"Unknown KV cache type: {self.kv_cache_type!r}")
-            # Quantized V cache requires flash attention in llama.cpp.
             tuning["type_k"] = ggml_type
             tuning["type_v"] = ggml_type
+            # Quantized V cache requires flash attention in llama.cpp (audit MEM-F13).
+            if not self.flash_attn:
+                logger.warning("kv_cache_type=%s needs flash_attn; enabling it.", self.kv_cache_type)
+                self.flash_attn = True
 
         try:
             self._llm = Llama(
@@ -135,7 +141,6 @@ class LlamaCppProvider(BaseInferenceProvider):
                 n_ctx=self.n_ctx,
                 n_threads=self.n_threads,
                 n_gpu_layers=self.n_gpu_layers,
-                n_gpu=1 if self.n_gpu_layers != 0 else 0,
                 n_batch=self.n_batch,
                 flash_attn=self.flash_attn,
                 verbose=self.verbose,
@@ -153,6 +158,10 @@ class LlamaCppProvider(BaseInferenceProvider):
         _audit("info", f"PROVIDER | {self.model_path.name} online.")
 
     def unload(self) -> None:
+        with self._lock:
+            self._unload_locked()
+
+    def _unload_locked(self) -> None:
         if not self._loaded:
             return
 
@@ -193,23 +202,29 @@ class LlamaCppProvider(BaseInferenceProvider):
             "temperature": params.get("temperature", 0.1),
             "top_p": params.get("top_p", 0.9),
             "top_k": params.get("top_k", 40),
-            "repeat_penalty": params.get("repeat_penalty", 1.1),
+            # Code/tool turns must not be penalised for repeating identifiers or JSON keys.
+            "repeat_penalty": params.get("repeat_penalty", 1.0 if params.get("tools") else 1.1),
             "echo": False,
             "stream": True,
         }
         stop = params.get("stop")
         if stop:
             call_params["stop"] = stop
+        if params.get("presence_penalty") is not None:
+            call_params["presence_penalty"] = params["presence_penalty"]
 
-        self._last_finish_reason = None
-        for piece in self._llm(prompt, **call_params):
-            choice = piece.get("choices", [{}])[0]
-            reason = choice.get("finish_reason")
-            if reason:
-                self._last_finish_reason = reason
-            text = choice.get("text", "")
-            if text:
-                yield text
+        with self._lock:
+            if not self._loaded or self._llm is None:
+                raise ProviderLoadError("generate_stream() called after unload().")
+            self._last_finish_reason = None
+            for piece in self._llm(prompt, **call_params):
+                choice = piece.get("choices", [{}])[0]
+                reason = choice.get("finish_reason")
+                if reason:
+                    self._last_finish_reason = reason
+                text = choice.get("text", "")
+                if text:
+                    yield text
 
     def generate(self, prompt: str, **params: Any) -> GenerationResult:
         """

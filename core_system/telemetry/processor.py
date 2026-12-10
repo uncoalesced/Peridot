@@ -1,3 +1,4 @@
+import os
 import time
 import math
 import logging
@@ -6,6 +7,10 @@ from core_system.telemetry.keyboard import KeyboardTracker
 from core_system.telemetry.audio import AudioTracker
 
 logger = logging.getLogger("Peridot-ZAT")
+
+
+def zat_enabled() -> bool:
+    return os.getenv("ZAT_SCS_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
 
 class PhysicalTelemetryEngine:
     def __init__(self, orchestrator):
@@ -20,6 +25,10 @@ class PhysicalTelemetryEngine:
         self.weight_aud = WEIGHT_AUD
 
     def start(self):
+        # EXPERIMENTAL, opt-in: no keyboard hook or mic stream unless enabled.
+        if not zat_enabled():
+            logger.info("[ZAT-SCS] Disabled (set ZAT_SCS_ENABLED=1, experimental). No sensors started.")
+            return False
         self.key_tracker.start()
         if not self.key_tracker.available:
             # Wayland / headless: a global keyboard hook is impossible, so a
@@ -77,8 +86,11 @@ class PhysicalTelemetryEngine:
         f_c = self.key_tracker.calculate_acceleration()
         g_a = self.audio_tracker.get_envelope()
 
+        # max(), not sum: a steady input holds P at its level instead of
+        # accumulating tick over tick until it saturates at 1.0.
         decay_factor = math.exp(-LAMBDA_DECAY * dt)
-        self.p_i = min(1.0, (self.p_i * decay_factor) + (self.weight_key * f_c) + (self.weight_aud * g_a))
+        inputs = (self.weight_key * f_c) + (self.weight_aud * g_a)
+        self.p_i = min(1.0, max(0.0, max(self.p_i * decay_factor, inputs)))
 
         self.orchestrator.evaluate_probability(self.p_i)
         return self.p_i

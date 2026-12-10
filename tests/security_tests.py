@@ -13,14 +13,17 @@ Run this script to barrage the local kernel with malicious payloads
 and verify the active defense perimeter is holding.
 """
 
-import pytest
-import requests
 import sys
 import os
 from pathlib import Path
 
 # Force Python to see the root directory so we can import internal modules
 sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent))
+
+# Reuse the A12 route sweep (real Flask test client, 403 on every route but /health).
+from test_server_hardening import real  # noqa: E402,F401  (fixture)
+from test_server_hardening import test_every_route_but_health_rejects_unauthenticated_calls as _route_sweep  # noqa: E402
 
 # config MUST be imported first: it force-sets the offline sovereignty lock.
 from config import SERVER_HOST, SERVER_PORT
@@ -88,24 +91,10 @@ def test_input_sanitization():
     assert sanitize_input("a\x00b") == ("ab", True), "FAIL: Null bytes not stripped!"
     print("  [PASS] Size cap and null-byte strip enforced; no content filtering.")
 
-def test_api_auth_bypass():
+def test_api_auth_bypass(real):
+    """Flask test client sweep over every registered route (never skips)."""
     print("[TEST] API Authentication Bypass...")
-    try:
-        # We purposely send a request WITHOUT the Bearer token
-        r = requests.post(f"{BASE_URL}/ask", json={"command": "Wake up"}, timeout=2)
-    except requests.exceptions.ConnectionError:
-        # pytest.skip, not a bare print: printing "[SKIP]" and returning made
-        # this test PASS VACUOUSLY whenever no server was running -- which is
-        # always the case in CI -- so an exposed /ask endpoint would never have
-        # been caught here. A real skip is visible in the pytest report.
-        pytest.skip(
-            "Inference Server offline. Boot `python launcher.py` in another "
-            "terminal to exercise the live auth check."
-        )
-
-    assert r.status_code in [401, 403], (
-        f"FAIL: Expected 401/403, got {r.status_code}. The API is exposed!"
-    )
+    _route_sweep(real)
     print("  [PASS] Unauthorized local API requests blocked.")
 
 if __name__ == "__main__":
@@ -116,6 +105,6 @@ if __name__ == "__main__":
     test_input_sanitization()
     test_model_download_boundary()
     test_sovereignty_lock()
-    test_api_auth_bypass()
+    print('[SKIP] test_api_auth_bypass needs the pytest fixture; run via pytest.')
     print("=====================================")
     print("STATUS: ALL DEFENSES HOLDING.")

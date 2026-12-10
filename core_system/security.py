@@ -13,7 +13,11 @@ import logging
 from pathlib import Path
 
 # --- CONFIGURATION ---
-FILE_BLACKLIST = [".env", ".ssh/", "id_rsa", "passwords.txt", "private.key", "auth.token"]
+# Matched on whole path parts / file names (lowercase), not substrings.
+SECRET_DIR_PARTS = {".ssh", ".aws", ".gnupg"}
+SECRET_SUFFIXES = {".pem", ".key", ".kdbx", ".pfx", ".p12"}
+SECRET_NAMES = {".git-credentials", ".npmrc", "id_rsa", "id_ed25519", "login data", "cookies",
+                "passwords.txt", "auth.token"}
 SENSITIVE_DIRS = ["C:\\Windows\\", "/etc/", "/root/", "/boot/", "/sys/", "/proc/"]
 
 # Model download boundary (v1.5.4). Downloads run in an isolated child process
@@ -75,6 +79,25 @@ def _normalize_path(raw) -> str:
     """
     return str(raw).replace("\\", "/").lower().rstrip("/")
 
+def _blocked_secret(path: str) -> str:
+    """Name of the secret rule a normalised path trips, else "". Matches whole path
+    parts / the file name, never substrings (so `design.env.md` stays readable)."""
+    parts = [p for p in path.split("/") if p]
+    if not parts:
+        return ""
+    name = parts[-1]
+    for part in parts:
+        if part in SECRET_DIR_PARTS:
+            return part
+    if name == ".env" or name.startswith(".env."):
+        return name
+    if name in SECRET_NAMES:
+        return name
+    if os.path.splitext(name)[1] in SECRET_SUFFIXES:
+        return name
+    return ""
+
+
 def is_file_safe(filepath: str) -> tuple[bool, str]:
     """Task 2: File Access Blacklist"""
     # Check the literal path AND its resolved form. The literal catches
@@ -82,11 +105,11 @@ def is_file_safe(filepath: str) -> tuple[bool, str]:
     # (e.g. "../../etc/shadow") on the platform we are actually running on.
     candidates = {_normalize_path(filepath), _normalize_path(os.path.abspath(filepath))}
 
-    for pattern in FILE_BLACKLIST:
-        needle = _normalize_path(pattern)
-        if any(needle in c for c in candidates):
-            log_event("FILE_DENIED", f"Blacklisted file: {pattern}", "WARNING")
-            return False, f"Access to {pattern} is restricted."
+    for c in candidates:
+        hit = _blocked_secret(c)
+        if hit:
+            log_event("FILE_DENIED", f"Blacklisted file: {hit}", "WARNING")
+            return False, f"Access to {hit} is restricted."
 
     for s_dir in SENSITIVE_DIRS:
         prefix = _normalize_path(s_dir)
@@ -125,8 +148,7 @@ def is_model_download_safe(repo_id: str, filename: str, dest_dir) -> tuple[bool,
 def load_constitution(path: str = None) -> dict:
     """Task 5: Constitution Validation"""
     if path is None:
-        project_root = Path(__file__).resolve().parent.parent
-        resolved_path = project_root / "config" / "constitution.json"
+        resolved_path = Path(__file__).resolve().parent / "data" / "constitution.json"
     else:
         resolved_path = Path(path)
 

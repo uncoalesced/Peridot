@@ -14,6 +14,7 @@ one implementation is exactly where behaviour drifts silently, so the contracts
 the call sites depend on are pinned here.
 """
 
+import importlib.util
 import json
 
 import pytest
@@ -92,7 +93,7 @@ def test_vram_handoff_adapter_returns_none_when_no_gpu(monkeypatch):
 
 def test_get_peridot_memory_returns_none_when_no_server(monkeypatch):
     """Must be None, not a zero-filled dict: call sites do `if not mem`."""
-    monkeypatch.setattr(bu, "find_peridot_processes", lambda: [])
+    monkeypatch.setattr(bu, "find_server_process", lambda: None)
     assert bu.get_peridot_memory() is None
 
 
@@ -104,9 +105,63 @@ def test_get_peridot_memory_reports_rss_vms_and_pid(monkeypatch):
             return type("M", (), {"rss": 100 * 1024 * 1024,
                                   "vms": 200 * 1024 * 1024})()
 
-    monkeypatch.setattr(bu, "find_peridot_processes", lambda: [FakeProc()])
+    monkeypatch.setattr(bu, "find_server_process", lambda: FakeProc())
     mem = bu.get_peridot_memory()
     assert mem == {"rss_mb": 100.0, "vms_mb": 200.0, "pid": 4321}
+
+
+# --- process matching (A15) --------------------------------------------------
+
+class _P:
+    def __init__(self, pid, cmdline, cwd="C:/elsewhere"):
+        self.pid, self.info, self._cwd = pid, {"cmdline": cmdline}, cwd
+
+    def cwd(self):
+        return self._cwd
+
+
+def _patch_iter(monkeypatch, procs):
+    monkeypatch.setattr(bu.psutil, "process_iter", lambda attrs=None: iter(procs))
+
+
+def test_process_match_is_exact_and_rooted(monkeypatch):
+    root = bu.PERIDOT_ROOT
+    mine = _P(1, ["python", str(root / "server.py")])
+    test_main = _P(2, ["python", "-m", "pytest", str(root / "tests" / "test_main.py")])
+    other = _P(3, ["python", str(root.parent / "other_checkout" / "server.py")])
+    rel_mine = _P(4, ["python", "launcher.py"], cwd=str(root))
+    rel_other = _P(5, ["python", "main.py"], cwd=str(root.parent / "other_checkout"))
+    _patch_iter(monkeypatch, [mine, test_main, other, rel_mine, rel_other])
+    assert [p.pid for p in bu.find_peridot_processes()] == [1, 4]
+
+
+def test_process_match_skips_own_pid(monkeypatch):
+    root = bu.PERIDOT_ROOT
+    me = _P(bu.os.getpid(), ["python", str(root / "main.py")])
+    _patch_iter(monkeypatch, [me])
+    assert bu.find_peridot_processes() == []
+
+
+def test_kill_existing_kills_trees_and_removes_pidfile(monkeypatch, tmp_path):
+    root = bu.PERIDOT_ROOT
+    pidfile = tmp_path / "server.pid"
+    pidfile.write_text("1")
+    monkeypatch.setattr(bu, "SERVER_PID_FILE", pidfile)
+    _patch_iter(monkeypatch, [_P(1, ["python", str(root / "server.py")])])
+    killed = []
+    monkeypatch.setattr(bu, "_kill_tree", killed.append)
+    assert bu.kill_existing_peridot(settle_seconds=0) == 1
+    assert killed == [1] and not pidfile.exists()
+
+
+def test_find_server_process_ignores_stale_pidfile(monkeypatch, tmp_path):
+    root = bu.PERIDOT_ROOT
+    pidfile = tmp_path / "server.pid"
+    pidfile.write_text("99999999")  # no such pid
+    monkeypatch.setattr(bu, "SERVER_PID_FILE", pidfile)
+    _patch_iter(monkeypatch, [_P(7, ["python", str(root / "launcher.py")]),
+                              _P(8, ["python", str(root / "server.py")])])
+    assert bu.find_server_process().pid == 8  # fallback: server.py only, never launcher
 
 
 def test_sustained_load_adapter_flattens_to_float(monkeypatch):
@@ -177,14 +232,17 @@ def test_results_dir_is_the_single_shared_location():
         benchmark_gpu_utilization,
         benchmark_inference,
         benchmark_memory_stability,
-        benchmark_vram_hammer,
     )
+
+    modules = [benchmark_cold_start, benchmark_gpu_utilization,
+               benchmark_inference, benchmark_memory_stability]
+    if importlib.util.find_spec("torch") is not None:  # vram_hammer imports torch
+        from benchmarking import benchmark_vram_hammer
+        modules.append(benchmark_vram_hammer)
 
     assert bu.RESULTS_DIR.name == "results"
     assert bu.RESULTS_DIR.parent.name == "benchmarking"
-    for module in (benchmark_cold_start, benchmark_gpu_utilization,
-                   benchmark_inference, benchmark_memory_stability,
-                   benchmark_vram_hammer):
+    for module in modules:
         assert module.RESULTS_DIR == bu.RESULTS_DIR
 
 

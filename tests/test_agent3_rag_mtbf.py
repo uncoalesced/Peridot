@@ -167,10 +167,10 @@ def _install_common_runtime_stubs():
     ephemeral_cache = types.ModuleType("core_system.memory.ephemeral_cache")
 
     class DummyEphemeralCache:
-        def search(self, query):
+        def search(self, query, **_kw):
             return None
 
-        def add(self, query, response):
+        def add(self, query, response, **_kw):
             pass
 
     ephemeral_cache.EphemeralCache = DummyEphemeralCache
@@ -202,7 +202,7 @@ _STUBBED_MODULES = (
     "core_system.memory.chat_ledger",
     "core_system.memory.ephemeral_cache",
     "config",
-    "fitz",
+    "pypdf",
 )
 
 
@@ -352,6 +352,7 @@ class Agent3RegressionTests(unittest.TestCase):
             calls.append(dict(json))
             return FakeResponse({"response": "ok", "session_id": "session-from-server"})
 
+        self.addCleanup(setattr, mtbf.requests, "post", mtbf.requests.post)
         mtbf.requests.post = fake_post
 
         first = mtbf.send_inference_request("heavy prompt")
@@ -366,21 +367,14 @@ class Agent3RegressionTests(unittest.TestCase):
     def test_vault_ingest_passes_source_tagged_child_chunks_to_embedder(self):
         _install_fake_config()
 
-        fitz = types.ModuleType("fitz")
+        pypdf = types.ModuleType("pypdf")
 
         class FakePage:
-            def get_text(self, *args, **kwargs):
+            def extract_text(self, *args, **kwargs):
                 return "alpha beta gamma delta epsilon zeta"
 
-        class FakeDocument:
-            def __enter__(self):
-                return [FakePage()]
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-        fitz.open = lambda _path: FakeDocument()
-        sys.modules["fitz"] = fitz
+        pypdf.PdfReader = lambda _path: types.SimpleNamespace(pages=[FakePage()])
+        sys.modules["pypdf"] = pypdf
 
         audit = types.ModuleType("core_system.audit")
         audit.ghost = DummyGhost()
@@ -420,6 +414,7 @@ class Agent3RegressionTests(unittest.TestCase):
         subject = object.__new__(vault_module.PersistentVault)
         subject.index = RecordingIndex()
         subject.metadata = []
+        subject.save_vault = lambda: None  # ingest_file now saves before moving the PDF
 
         count = subject.ingest_file(Path("source.pdf"))
 

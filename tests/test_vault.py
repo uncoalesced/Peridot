@@ -39,6 +39,8 @@ def test_vault_add_search_save_load_delete_and_allowlist(tmp_path, monkeypatch):
     monkeypatch.setattr(vault_module, "STORAGE_PATH", tmp_path / "storage")
     monkeypatch.setattr(vault_module, "INPUT_PATH", tmp_path / "input")
     monkeypatch.setattr(vault_module, "PROCESSED_PATH", tmp_path / "processed")
+    # v1.6.1 A18: default cutoff is 1.1; this test searches an orthogonal vector (L2 1.41)
+    monkeypatch.setattr(vault_module._config, "VAULT_MAX_DISTANCE", 2.0, raising=False)
 
     vault = vault_module.PersistentVault()
     assert vault.index.dim == 384
