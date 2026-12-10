@@ -20,7 +20,7 @@
 
 [![STATUS](https://img.shields.io/badge/STATUS-STABLE-00ff19?style=for-the-badge&labelColor=0a0a0a)](https://github.com/uncoalesced/Peridot/releases)
 [![PLATFORM](https://img.shields.io/badge/PLATFORM-WINDOWS_%7C_LINUX-0078D4?style=for-the-badge&labelColor=0a0a0a)](docs/markdowns/COMMUNITY_INSTALL.md)
-[![PRIVACY](https://img.shields.io/badge/PRIVACY_AIR_GAPPED-ff4444?style=for-the-badge&labelColor=0a0a0a)](SECURITY.md)
+[![PRIVACY](https://img.shields.io/badge/PRIVACY_OFFLINE_BY_DEFAULT-ff4444?style=for-the-badge&labelColor=0a0a0a)](SECURITY.md)
 
 <br>
 
