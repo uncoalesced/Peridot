@@ -37,7 +37,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install Flask Flask-Limiter requests numpy pypdf cryptography psutil huggingface_hub pytest pyyaml
+          # Same list as CI_DEPS in security-tests.yml; keep the two in step.
+          pip install Flask Flask-Limiter requests numpy pypdf cryptography psutil huggingface_hub packaging pytest pyyaml nvidia-ml-py safetensors
 
       - name: Run test suite
         run: python -m pytest -q
