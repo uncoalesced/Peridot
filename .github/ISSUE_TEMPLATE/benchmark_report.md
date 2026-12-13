@@ -19,4 +19,4 @@ assignees: ''
 - VRAM handoff latency (ms):
 
 **Peridot version**
-Which version are you running? (for example v1.6.1)
+Which version are you running? (for example v1.6.2)
