@@ -133,6 +133,7 @@ def test_web_search_disabled_never_spawns(ext, monkeypatch):
     _plugin(ext, "web_search", tools=[{"name": "web_search", "description": "search"}],
             permissions={"network": True, "files": "none"})
     registry.approve("web_search")
+    settings.update({"web.enabled": False})
 
     def boom(*a, **k):
         raise AssertionError("sandbox must not be spawned")
@@ -192,3 +193,18 @@ def test_slash_routing(ext):
     assert kind == "local" and "echo v1.0.0 [NOT approved]" in out and "network: off" in out
     assert slash.route("/Summarize this paragraph") == (
         "prompt", "[Skill: summarize]\nBe brief.\n\n[Task]\nthis paragraph")
+
+
+def test_bundled_web_search_enabled_by_default(monkeypatch, tmp_path):
+    settings.set_path(tmp_path / "settings.json")
+    monkeypatch.setattr(registry, "EXTENSIONS_DIR", registry._DEFAULT_EXTENSIONS_DIR)
+    assert settings.get("web.enabled") is True
+    names = {t["name"] for t in tools.tool_catalog()}
+    assert {"web_search", "web_fetch", "wire_cite"} <= names
+    assert {"web_search", "web_fetch", "wire_cite"}.isdisjoint(
+        {t["name"] for t in tools.tool_catalog(offline=True)}
+    )
+    settings.update({"web.enabled": False})
+    assert {"web_search", "web_fetch", "wire_cite"}.isdisjoint(
+        {t["name"] for t in tools.tool_catalog()}
+    )
