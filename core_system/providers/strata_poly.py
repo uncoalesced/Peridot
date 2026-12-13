@@ -44,7 +44,7 @@ logger = logging.getLogger("Peridot-Provider-StrataPoly")
 
 ROOT = Path(__file__).resolve().parents[2]
 STORAGE = ROOT / "storage"
-SUPPORTED_FAMILIES = {"qwen4"}
+SUPPORTED_FAMILIES = {"qwen4", "qwen4exp"}
 _NEVER = ("--lock-experts", "--mlock", "--no-mmap")  # RAM-pinning flags we refuse to forward
 _EXE = "strata-poly.exe" if os.name == "nt" else "strata-poly"
 
