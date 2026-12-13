@@ -36,6 +36,7 @@ except Exception:  # pragma: no cover - audit is optional at import time
     ghost = None
 
 EXTENSIONS_DIR = Path(BASE_DIR) / "extensions"
+_DEFAULT_EXTENSIONS_DIR = EXTENSIONS_DIR
 
 RESERVED_TOOLS = frozenset({"use_skill", "read_file", "list_dir", "write_file"})
 _NAME_RE = re.compile(r"[a-z0-9_-]{1,40}")
