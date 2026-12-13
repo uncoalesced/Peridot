@@ -24,6 +24,7 @@ from core_system.prompting.constitution import (
 )
 from core_system.providers import (
     LlamaCppProvider,
+    ProviderLoadError,
     TransformersProvider,
     UnsupportedModelFormat,
     is_hf_model_dir,
@@ -81,6 +82,45 @@ def test_bare_safetensors_file_is_rejected_with_folder_hint(tmp_path):
     shard = _hf_dir(tmp_path / "m") / "model.safetensors"
     with pytest.raises(UnsupportedModelFormat, match="folder"):
         provider_for(shard)
+
+
+def test_hf_format_detects_gemma_phi_granite_from_template(tmp_path):
+    for marker, expected in (
+        ("<start_of_turn>", "gemma"),
+        ("<|assistant|>", "phi"),
+        ("<|start_of_role|>", "granite"),
+        ("<|start_header_id|>", "llama3"),
+        ("[INST]", "mistral"),
+    ):
+        d = _hf_dir(tmp_path / expected, model_type="custom", tokenizer_config={"chat_template": f"x {marker} y"})
+        assert get_model_format(d) == expected
+
+
+def test_validate_model_selection_checks_missing_shards(tmp_path):
+    import config
+
+    # Complete vs incomplete split GGUF
+    g1 = tmp_path / "m-00001-of-00002.gguf"
+    g1.write_bytes(b"a")
+    assert not config.validate_model_selection(tmp_path, g1.name)[0]
+    (tmp_path / "m-00002-of-00002.gguf").write_bytes(b"b")
+    assert config.validate_model_selection(tmp_path, g1.name) == (True, "")
+    assert not config.validate_model_selection(tmp_path, "m-00002-of-00002.gguf")[0]
+
+    # Multi-shard safetensors index validation
+    hf = _hf_dir(tmp_path / "sharded-hf")
+    (hf / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}),
+        encoding="utf-8",
+    )
+    ok, err = config.validate_model_selection(tmp_path, "sharded-hf")
+    assert not ok and "model-00001-of-00002.safetensors" in err
+    (hf / "model-00001-of-00002.safetensors").write_bytes(b"1")
+    (hf / "model-00002-of-00002.safetensors").write_bytes(b"2")
+    assert config.validate_model_selection(tmp_path, "sharded-hf") == (True, "")
+    with pytest.raises(ProviderLoadError, match="Missing safetensors shard"):
+        (hf / "model-00002-of-00002.safetensors").unlink()
+        TransformersProvider(hf).load()
 
 
 # --- stop trimming -----------------------------------------------------------
