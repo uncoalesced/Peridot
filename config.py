@@ -7,6 +7,7 @@
 # -----------------------------------------------------------------------------
 
 import os
+import re
 import logging
 import secrets
 import time
@@ -38,12 +39,120 @@ def _detect_total_vram_mb() -> int:
     except Exception:
         return 0
 
+_SPLIT_SHARD_RE = re.compile(r"^(?P<stem>.+)-(?P<idx>\d+)-of-(?P<total>\d+)\.gguf$", re.IGNORECASE)
+
+
+def _is_secondary_shard(name: str) -> bool:
+    m = _SPLIT_SHARD_RE.match(name)
+    return bool(m and int(m.group("idx")) > 1)
+
+
+def missing_gguf_shards(model_path: Path) -> list[str]:
+    """Return missing sibling shard filenames if `model_path` is a split GGUF."""
+    m = _SPLIT_SHARD_RE.match(model_path.name)
+    if not m:
+        return []
+    stem = m.group("stem")
+    width = len(m.group("idx"))
+    total = int(m.group("total"))
+    missing: list[str] = []
+    for i in range(1, total + 1):
+        shard = model_path.with_name(f"{stem}-{i:0{width}d}-of-{total:0{width}d}.gguf")
+        if not shard.is_file():
+            missing.append(shard.name)
+    return missing
+
+
+def missing_safetensors_shards(model_dir: Path) -> list[str]:
+    """Return missing shard filenames declared in model.safetensors.index.json, if present."""
+    index_file = model_dir / "model.safetensors.index.json"
+    if not index_file.is_file():
+        return []
+    try:
+        import json
+        data = json.loads(index_file.read_text(encoding="utf-8"))
+        weight_map = data.get("weight_map") if isinstance(data, dict) else None
+        if not isinstance(weight_map, dict):
+            return []
+        referenced = sorted({str(v) for v in weight_map.values() if isinstance(v, str) and v})
+    except Exception:
+        return []
+    return [name for name in referenced if not (model_dir / name).is_file()]
+
+
+def model_shard_count(model_path: Path) -> int:
+    """Number of weight files for a split GGUF or HF safetensors folder (1 for single files)."""
+    try:
+        if model_path.is_dir():
+            count = sum(1 for _ in model_path.glob("*.safetensors"))
+            return max(1, count)
+        m = _SPLIT_SHARD_RE.match(model_path.name)
+        if m:
+            return max(1, int(m.group("total")))
+    except OSError:
+        pass
+    return 1
+
+
+def validate_model_selection(model_dir: Path, model: str) -> tuple[bool, str]:
+    """Validate a model selection string relative to `model_dir`."""
+    if not isinstance(model, str) or not model.strip():
+        return False, "Model selection must be a non-empty string."
+    model_root = model_dir.resolve()
+    path = (model_dir / model).resolve()
+    if not (path.is_relative_to(model_root) and path != model_root):
+        return False, f"Model not found in models/: {model}"
+    if model.lower().endswith(".gguf") and path.is_file():
+        if _is_secondary_shard(path.name):
+            return False, f"{path.name} is a secondary GGUF shard; select shard 1 instead."
+        missing = missing_gguf_shards(path)
+        if missing:
+            return False, f"Split GGUF {path.name} is missing shard(s): {', '.join(missing)}"
+        return True, ""
+    if path.is_dir() and (path / "config.json").is_file() and any(path.glob("*.safetensors")):
+        missing = missing_safetensors_shards(path)
+        if missing:
+            return False, f"Safetensors model {path.name} is missing shard(s): {', '.join(missing)}"
+        return True, ""
+    return False, f"Model not found in models/: {model}"
+
+
+def discover_models(model_dir: Path) -> list[str]:
+    """Return relative POSIX paths for every .gguf (primary shard) and HF folder in model_dir."""
+    if not model_dir.exists():
+        return []
+    found: list[str] = []
+    try:
+        for p in sorted(model_dir.rglob("*")):
+            rel_parts = p.relative_to(model_dir).parts
+            if "embeddings" in rel_parts:
+                continue
+            if p.is_file() and p.suffix.lower() == ".gguf":
+                if not _is_secondary_shard(p.name):
+                    found.append(p.relative_to(model_dir).as_posix())
+            elif p.is_dir() and (p / "config.json").is_file() and any(p.glob("*.safetensors")):
+                found.append(p.relative_to(model_dir).as_posix())
+    except OSError:
+        pass
+    return found
+
+
 def _get_model_size_mb(model_path: Path) -> int:
-    """Get model size in MB: the file, or a HF folder's *.safetensors shards."""
+    """Get model size in MB: the file (plus split shards), or a HF folder's *.safetensors shards."""
     try:
         if model_path.is_dir():
             return sum(f.stat().st_size for f in model_path.glob("*.safetensors")) // (1024 * 1024)
         if model_path.exists():
+            m = _SPLIT_SHARD_RE.match(model_path.name)
+            if m:
+                prefix = f"{m.group('stem')}-"
+                total_suffix = f"-of-{m.group('total')}.gguf"
+                shards = [
+                    f for f in model_path.parent.glob("*.gguf")
+                    if f.name.startswith(prefix) and f.name.lower().endswith(total_suffix.lower())
+                ]
+                if shards:
+                    return sum(f.stat().st_size for f in shards) // (1024 * 1024)
             return model_path.stat().st_size // (1024 * 1024)
     except Exception:
         pass
@@ -212,22 +321,40 @@ def _resolve_default_model(model_dir: Path) -> str:
 
     A v1.5.4 install upgraded by `git pull` has the 14B but not the 27B, and no
     ACTIVE_MODEL_NAME in .env -- without this the server hard-exits on boot.
-    Only used when ACTIVE_MODEL_NAME is unset; an explicit choice is never
-    second-guessed.
+    Searches recursively for .gguf (skipping secondary split shards) and HF
+    safetensors folders so models in subdirectories (e.g. models/qwen4/...)
+    are picked up automatically.
     """
     if (model_dir / DEFAULT_MODEL_NAME).exists():
         return DEFAULT_MODEL_NAME
     if (model_dir / _PREVIOUS_DEFAULT_MODEL).exists():
         fallback = _PREVIOUS_DEFAULT_MODEL
     else:
-        fallback = next((p.name for p in sorted(model_dir.glob("*.gguf"))), DEFAULT_MODEL_NAME)
+        top_level = next(
+            (p.name for p in sorted(model_dir.glob("*.gguf")) if not _is_secondary_shard(p.name)),
+            None,
+        )
+        if top_level:
+            fallback = top_level
+        else:
+            discovered = discover_models(model_dir)
+            fallback = discovered[0] if discovered else DEFAULT_MODEL_NAME
     if fallback != DEFAULT_MODEL_NAME:
         logger.warning(f"{DEFAULT_MODEL_NAME} not found in {model_dir}; using {fallback}. "
                        "Run install_wizard.py to get the default model.")
     return fallback
 
 
-ACTIVE_MODEL_NAME: str = os.getenv("ACTIVE_MODEL_NAME") or _resolve_default_model(MODEL_DIR)
+_env_active_model: str = os.getenv("ACTIVE_MODEL_NAME", "").strip()
+if _env_active_model and (MODEL_DIR / _env_active_model).exists():
+    ACTIVE_MODEL_NAME: str = _env_active_model
+else:
+    if _env_active_model:
+        logger.warning(
+            f"ACTIVE_MODEL_NAME={_env_active_model!r} not found in {MODEL_DIR}; "
+            "selecting an available local model."
+        )
+    ACTIVE_MODEL_NAME: str = _resolve_default_model(MODEL_DIR)
 MODEL_PATH: Path = MODEL_DIR / ACTIVE_MODEL_NAME
 
 # Dynamic hardware-aware configuration
