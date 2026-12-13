@@ -6,6 +6,18 @@ All notable changes to the Peridot Sovereign Kernel are documented in this file.
 
 ---
 
+## [1.6.2] - Unreleased
+
+### Added
+- Dynamic recursive model discovery (`discover_models()`), multi-shard GGUF and safetensors validation/sizing, and standby boot when `models/` has no active weights.
+- Interactive `/` command and skill autocomplete palette in the UI (`ui.slash_menu` setting), plus `python ui.py` entrypoint guard.
+
+### Fixed
+- Tiered/MoE/PLE GGUF routing (including `qwen4exp` split models) now computes the placement plan at boot so `provider_for()` selects `llama-server` or `strata-poly` instead of falling back to in-process `llama-cpp-python`.
+- Dead-server model swap recovery in `ui.py` (no longer fails with `WinError 10061` when restarting from a crashed engine).
+- `KERNEL PANIC: Hardware failed to yield` false trigger on low-headroom 8 GB GPUs when Folding@home is inactive or not running, plus fast `503` from `/ingest` when the offline embedder is missing.
+- Cross-process lock around `settings.update()` and chat-template detection for HF `.safetensors` folders (`gemma`, `phi`, `granite`, `llama3`, `mistral`, `chatml`).
+
 ## [1.6.1] - 2026-12-10
 
 Release Summary: Delegated jobs stay private, Peridot starts on machines without an NVIDIA GPU, and commands now need a leading slash.
