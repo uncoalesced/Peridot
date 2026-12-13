@@ -1,5 +1,5 @@
 # -----------------------------------------------------------------------------
-# PERIDOT SOVEREIGN KERNEL v1.6.1 | NEURAL ENGINE & INGESTION CORE
+# PERIDOT SOVEREIGN KERNEL v1.6.2 | NEURAL ENGINE & INGESTION CORE
 # Copyright (C) 2026 uncoalesced
 # Licensed under the MIT License.
 # Engineered by uncoalesced.
@@ -57,7 +57,7 @@ from core_system.prompting.constitution import (
 from core_system.prompting.builder import THINK_SEED, build_full_context
 
 # --- v1.6.0 MODEL TOOLS & SOVEREIGN INVOCATION ---
-from core_system.extensions import registry, tools
+from core_system.extensions import tools
 from core_system.invocation import agent, filetools
 
 # --- v1.6.x INFERENCE PROVIDER ABSTRACTION ---
@@ -210,6 +210,9 @@ class PeridotProductionKernel(SovereignKernel):
         if self.gpu_handle is None:  # no NVML GPU: nothing to hand over
             self.request_state_change(KernelState.INFERENCE, "No NVML GPU to arbitrate.")
             return
+        if not getattr(self, "_was_fah_active", False) and not research_allowed:
+            self.request_state_change(KernelState.INFERENCE, "F@H inactive; direct inference.")
+            return
 
         ghost.info("HARDWARE | Firing WebSocket SIGSTOP to FAH v8...")
         start_time = time.time()
@@ -217,7 +220,9 @@ class PeridotProductionKernel(SovereignKernel):
         initial_info = pynvml.nvmlDeviceGetMemoryInfo(self.gpu_handle)
         initial_vram_mb = initial_info.used / (1024 ** 2)
         
-        send_fah_command("pause")
+        if not send_fah_command("pause"):
+            self.request_state_change(KernelState.INFERENCE, "F@H not running; direct inference.")
+            return
         
         timeout = 20
         cleared = False
@@ -257,6 +262,7 @@ kernel = PeridotProductionKernel()
 
 # --- STATE MANAGEMENT ---
 llm = None
+_standby = False
 research_allowed = False
 
 # --- RAG DEGRADATION MONITORING ---
@@ -295,15 +301,41 @@ def idle_monitor():
             _fah_idle_tick()
         time.sleep(1)
 
+def _build_tier_plan(model_path, ctx: int):
+    """Compute a GGUF tier plan so provider_for() routes split/MoE/PLE models accurately."""
+    if model_path.suffix.lower() != ".gguf":
+        return None
+    try:
+        from core_system import hardware
+        from core_system.tiering import gguf_dir, planner
+
+        meta = gguf_dir.read_model_meta(model_path)
+        tensors = gguf_dir.read_tensor_dir(model_path)
+        hw = hardware.detect_hardware(refresh=True)
+        tier_plan = json.loads(planner.run_plan_json(tensors, hw, ctx, meta))
+        print(
+            f"[PLANNER] family={tier_plan['model']['family']} "
+            f"layers={tier_plan['layers']['gpu']}/{tier_plan['model']['n_layers']} "
+            f"kv={tier_plan['kv_type']} ctx={tier_plan['ctx']}"
+        )
+        return tier_plan
+    except Exception as e:
+        ghost.warning(f"[PLANNER] Tier plan skipped for {model_path.name}: {e}")
+        return None
+
+
 def boot_engine():
-    global llm
+    global llm, _standby
     print(f"\n{'='*50}")
-    print("   PERIDOT NEURAL ENGINE (v1.6.1 SOVEREIGN KERNEL)")
+    print("   PERIDOT NEURAL ENGINE (v1.6.2 SOVEREIGN KERNEL)")
     print(f"{'='*50}")
     
     if not MODEL_PATH.exists():
-        print(f"[FATAL] Model not found at {MODEL_PATH}")
-        sys.exit(1)
+        _standby = True
+        print(f"[STANDBY] No model found at {MODEL_PATH} (or in models/). Waiting for model selection in UI.")
+        kernel.start()
+        return
+    _standby = False
         
     model_mode = get_model_format(MODEL_PATH).upper()
     print(f"[SYSTEM] Engine architecture auto-detected: {model_mode}")
@@ -312,8 +344,10 @@ def boot_engine():
     send_fah_command("pause")
 
     try:
+        tier_plan = _build_tier_plan(MODEL_PATH, CONTEXT_LENGTH)
         llm = provider_for(
             MODEL_PATH,
+            plan=tier_plan,
             n_ctx=CONTEXT_LENGTH,
             n_threads=THREADS,
             n_threads_batch=THREADS_BATCH,
@@ -440,14 +474,16 @@ def health_check():
     }
     if llm is not None and llm.is_loaded:
         return jsonify({"status": "online", **info}), 200
+    if _standby:
+        return jsonify({"status": "standby", **{**info, "model": None}}), 200
     return jsonify({"status": "booting", **info}), 503
 
 @app.route("/ingest", methods=["POST"])
 @require_auth
 @limiter.limit("60 per minute")
 def ingest_vault_nodes():
-    if vault is None:
-        return jsonify({"error": "RAG Vault offline."}), 500
+    if vault is None or not _rag_ready():
+        return jsonify({"error": "RAG Vault offline (embedding model not installed)."}), 503
     if getattr(request, "content_length", 0) and not isinstance(request.get_json(silent=True), dict):
         return jsonify({"error": "Expected a JSON object."}), 400
     try:
@@ -739,9 +775,6 @@ def _web_presearch(query, emit=None):
     """
     if not settings.get("web.enabled"):
         return "", "Web access is disabled in Settings."
-    plugin = registry.scan().plugins.get(tools.WEB_PLUGIN)
-    if plugin is None or not plugin.approved:
-        return "", "The web_search plugin is not installed or not approved."
     out = agent.dispatch("web_search", {"query": query}, emit)
     if not out["ok"]:
         return "", f"Web search failed: {str(out['error'])[:200]}"
@@ -793,6 +826,8 @@ def _ask_impl(delta_sink=None, event_sink=None):
         return jsonify({"response": "Empty prompt received."}), 400
     if len(user_query) > MAX_QUERY_CHARS:
         return jsonify({"response": f"Query too long (max {MAX_QUERY_CHARS} characters)."}), 400
+    if llm is None:
+        return jsonify({"error": "No model loaded. Select or download a model in the UI."}), 503
 
     # Declare globals for RAG degradation monitoring
     global current_retrieval_depth, last_retrieval_latency_ms
@@ -1281,10 +1316,18 @@ def post_settings():
     restart = isinstance(model, str) and bool(model)
     if restart:
         import config
-        path = config.MODEL_DIR / model
-        is_gguf = model.lower().endswith(".gguf") and path.is_file()
-        if os.path.basename(model) != model or not (is_gguf or is_hf_model_dir(path)):
-            return jsonify({"error": f"Model not found in models/: {model}"}), 400
+        validator = getattr(config, "validate_model_selection", None)
+        if validator is not None:
+            ok, err = validator(config.MODEL_DIR, model)
+            if not ok:
+                return jsonify({"error": err}), 400
+        else:
+            model_root = config.MODEL_DIR.resolve()
+            path = (config.MODEL_DIR / model).resolve()
+            inside = path.is_relative_to(model_root) and path != model_root
+            is_gguf = model.lower().endswith(".gguf") and path.is_file()
+            if not inside or not (is_gguf or is_hf_model_dir(path)):
+                return jsonify({"error": f"Model not found in models/: {model}"}), 400
 
     try:
         settings.update(body)
