@@ -61,7 +61,7 @@ Since v1.6.0 Peridot is agentic:
 
 - **Uncensored kernel.** Peridot no longer tells the model to refuse anything and no longer rejects prompts by keyword. What the model will say depends on the model you load.
 - **Skills and plugins**, saved locally under `extensions/`. Call one with `/name`, or let the model call tools itself (Qwen `<tool_call>`, up to 8 steps). Plugins need your approval, run in a sandboxed child process, and lose their approval if their files change.
-- **Web search (beta), off by default.** A bundled plugin uses DuckDuckGo or your own SearXNG, with a global WEB toggle and a per-message SEARCH button. Opt in at install time or later from the Extensions tab. See [`core_system/extensions/bundled/web_search/README.md`](core_system/extensions/bundled/web_search/README.md).
+- **Web search (beta), on by default.** A bundled plugin uses DuckDuckGo or your own SearXNG, with a global WEB toggle and a per-message SEARCH button. Switch the WEB toggle off in Settings to stay fully offline. See [`core_system/extensions/bundled/web_search/README.md`](core_system/extensions/bundled/web_search/README.md).
 - **Sovereign Invocation.** Claude Code, Codex, Gemini CLI or any MCP client can hand a job to Peridot through `mcp/peridot_mcp.py`. Your local model works on folders you allowlisted, and by default you approve a redacted summary before anything goes back. A tray Relay starts the engine on demand and frees the GPU when idle. Setup is in [`mcp/README.md`](mcp/README.md).
 - **Faster UI** in the Peridot palette, with Extensions and Settings panels and file attach.
 
