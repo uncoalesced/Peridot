@@ -160,6 +160,7 @@ def test_model_invoke_off_means_no_tools(srv, dispatched):
 
 
 def test_web_flag_with_web_disabled_adds_note(srv, dispatched):
+    settings.update({"web.enabled": False})
     srv.request.json = {"query": "news?", "session_id": "s1", "web": True}
     srv.llm = ScriptedLLM(ANSWER)
     resp = srv.ask()
