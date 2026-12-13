@@ -30,7 +30,6 @@ from config import (server_url, API_KEY, MODEL_PATH, TOTAL_VRAM_GB,
                     BASE_DIR, INPUT_PATH, MODEL_DIR, LOG_PATH, STORAGE_PATH)
 from core_system import settings as local_settings
 from core_system.extensions import registry
-from core_system.providers import is_hf_model_dir
 from core_system import modelfit
 from core_system.security import MAX_INPUT_CHARS, is_file_safe
 
@@ -266,18 +265,55 @@ def model_fit(size_gb, vram_gb):
     return "CPU-heavy"
 
 
-def model_choices(model_dir, vram_gb):
-    """[(label, name)] for each .gguf file and HF safetensors folder in model_dir."""
-    try:
-        files = sorted(p for p in Path(model_dir).iterdir()
-                       if (p.is_file() and p.suffix.lower() == ".gguf") or is_hf_model_dir(p))
-    except OSError:
+_BUILTIN_SLASH_COMMANDS = (
+    ("/help", "/help", "Show available commands"),
+    ("/clear", "/clear", "Clear the chat screen (keeps history)"),
+    ("/status", "/status", "Show system vitals and Brain link"),
+    ("/ingest", "/ingest", "Scan and vectorize PDFs in input/"),
+    ("/vault", "/vault ", "Search local PDFs (/vault <query>)"),
+    ("/research status", "/research status", "Check Folding@home state and free VRAM"),
+    ("/research enable", "/research enable", "Enable idle VRAM Folding@home"),
+    ("/research disable", "/research disable", "Disable Folding@home and lock VRAM"),
+    ("/skills", "/skills", "List installed extension skills"),
+    ("/plugins", "/plugins", "List installed extension plugins"),
+    ("/exit", "/exit", "Shutdown Peridot"),
+)
+
+
+def slash_palette_items(prefix, skills=None):
+    """Return [(display_cmd, insert_text, description)] matching `prefix`."""
+    q = (prefix or "").strip().lower()
+    if not q.startswith("/") or "\n" in q:
         return []
+    items = list(_BUILTIN_SLASH_COMMANDS)
+    if skills is None:
+        try:
+            skills = list(registry.scan().skills.values())
+        except Exception:
+            skills = []
+    for s in skills:
+        name = getattr(s, "name", "")
+        desc = getattr(s, "description", "") or "Run extension skill"
+        if name:
+            items.append((f"/{name}", f"/{name} ", desc))
+    if q == "/":
+        return items
+    return [it for it in items if it[0].lower().startswith(q)]
+
+
+def model_choices(model_dir, vram_gb):
+    """[(label, name)] for each .gguf file (primary shard) and HF safetensors folder in model_dir."""
+    from config import discover_models, _get_model_size_mb, model_shard_count
+    root = Path(model_dir)
+    names = discover_models(root)
     out = []
-    for p in files:
-        size = sum(f.stat().st_size for f in p.glob("*.safetensors")) if p.is_dir() else p.stat().st_size
+    for rel in names:
+        p = root / rel
+        size = _get_model_size_mb(p) * 1024 ** 2
         gb = size / 1024 ** 3
-        out.append((f"{p.name}  ·  {gb:.1f} GB  ·  {model_fit(gb, vram_gb)}", p.name))
+        shards = model_shard_count(p)
+        size_lbl = f"{gb:.1f} GB ({shards} shards)" if shards > 1 else f"{gb:.1f} GB"
+        out.append((f"{rel}  ·  {size_lbl}  ·  {model_fit(gb, vram_gb)}", rel))
     return out
 
 
@@ -290,7 +326,8 @@ def tail_lines(path, n=10):
 
 
 def run_model_swap(name, post, spawn, health, sleep, on_status=lambda s: None,
-                   stop_timeout=15, load_timeout=600, kill=None, restore=None, previous=None):
+                   stop_timeout=15, load_timeout=600, kill=None, restore=None, previous=None,
+                   persist_local=None):
     """Persist name as the active model, restart the engine on it, wait for it.
 
     post(path, body) -> dict, {"error": ...} on failure. health() -> None when
@@ -301,11 +338,29 @@ def run_model_swap(name, post, spawn, health, sleep, on_status=lambda s: None,
     spawn_server passes the model in the env), so /settings must save it before spawn. On any failure
     after that, kill(proc) stops the spawned tree and restore(previous) puts the
     old model back, so the next launch is not stuck on a model that never loaded.
+    If the server is already offline and `persist_local` is provided, persist locally and
+    skip /shutdown so the UI can recover from a dead-server swap.
     """
-    result = post("/settings", {"model.active": name})
-    if "error" in result:
-        return "rejected", str(result["error"])
-    post("/shutdown", None)  # the engine exits; a dropped connection is expected
+    was_alive = health() is not None
+    recovered_from_dead = False
+    if not was_alive and persist_local is not None:
+        result = persist_local(name)
+        if "error" in result:
+            return "rejected", str(result["error"])
+        recovered_from_dead = True
+    else:
+        result = post("/settings", {"model.active": name})
+        if "error" in result:
+            if persist_local is not None and health() is None:
+                result = persist_local(name)
+                if "error" in result:
+                    return "rejected", str(result["error"])
+                was_alive = False
+                recovered_from_dead = True
+            else:
+                return "rejected", str(result["error"])
+        if was_alive:
+            post("/shutdown", None)  # the engine exits; a dropped connection is expected
 
     def fail(why, proc=None):
         if proc is not None and kill:
@@ -314,12 +369,13 @@ def run_model_swap(name, post, spawn, health, sleep, on_status=lambda s: None,
             restore(previous)
         return "failed", why
 
-    waited = 0
-    while health() is not None:
-        if waited >= stop_timeout:
-            return fail(f"the old engine still answered /health after {stop_timeout}s")
-        sleep(1)
-        waited += 1
+    if was_alive:
+        waited = 0
+        while health() is not None:
+            if waited >= stop_timeout:
+                return fail(f"the old engine still answered /health after {stop_timeout}s")
+            sleep(1)
+            waited += 1
     proc = spawn()
     for waited in range(1, load_timeout + 1):
         sleep(1)
@@ -329,6 +385,9 @@ def run_model_swap(name, post, spawn, health, sleep, on_status=lambda s: None,
             return fail(f"the engine exited during boot (code {code})", proc)
         h = health()
         if h is not None and h[0] == 200:
+            if recovered_from_dead:
+                # Sync settings.json via the newly booted server (server is sole settings writer).
+                post("/settings", {"model.active": name})
             return "ok", h[1].get("model") or name
     return fail(f"the engine did not come up within {load_timeout}s", proc)
 
@@ -383,6 +442,19 @@ def _kill_spawned(proc):
         pass
 
 
+def _persist_model_local(name):
+    """Validate and persist ACTIVE_MODEL_NAME to .env when the engine server is down."""
+    import config
+    ok, err = config.validate_model_selection(MODEL_DIR, name)
+    if not ok:
+        return {"error": err}
+    try:
+        config.set_env_key(config.ENV_PATH, "ACTIVE_MODEL_NAME", name)
+    except Exception as e:
+        return {"error": str(e)}
+    return {}
+
+
 def _restore_model(previous):
     import config
     config.set_env_key(config.ENV_PATH, "ACTIVE_MODEL_NAME", previous)
@@ -396,7 +468,7 @@ ASCII_LOGO = """
 ██║     ███████╗██║  ██║██║██████╔╝╚██████╔╝   ██║   
 ╚═╝     ╚══════╝╚═╝  ╚═╝╚═╝╚═════╝  ╚═════╝    ╚═╝   
 """
-VERSION_TEXT = "SOVEREIGN KERNEL v1.6.1 [AGENTIC]\nENGINEERED BY UNCOALESCED"
+VERSION_TEXT = "SOVEREIGN KERNEL v1.6.2 [AGENTIC]\nENGINEERED BY UNCOALESCED"
 
 
 class TechProgressBar(tk.Canvas):
@@ -435,8 +507,7 @@ class PeridotUI:
         self.research_active = False
         self._nvml_handle = None  # set by the telemetry worker; False = no GPU
         # Mirrors of server settings (GET/POST /settings is the only source).
-        self.web_enabled = False
-        self.web_armed = False  # per-message web search, cleared on send
+        self.web_enabled = True
         self._allow_folders = []
         self._ext_snapshot = None  # last _extensions_snapshot(), Tk thread only
         self._queue = MessageQueue()  # prompts sent while busy, see handle_input
@@ -457,6 +528,10 @@ class PeridotUI:
         self._ui_queue = queue.Queue()
         self._stream_state = None
         self._entry_height = 1
+        self._slash_popup = None
+        self._slash_items = []
+        self._slash_rows = []
+        self._slash_idx = 0
 
         # Loaded off-thread after the window is up (_load_spellchecker); until
         # then spellcheck is simply skipped.
@@ -758,13 +833,13 @@ class PeridotUI:
         # clips whatever was packed last).
         self.in_frame = tk.Frame(self.root, bg=COLOR_BG)
         self.in_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=PAD_L, pady=(0, PAD_L), before=self.notebook)
-        tk.Frame(self.in_frame, bg=BORDER, height=1).grid(row=0, column=0, columnspan=5, sticky="ew", pady=(0, PAD))
+        tk.Frame(self.in_frame, bg=BORDER, height=1).grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, PAD))
 
         self.in_frame.columnconfigure(0, weight=1)
 
         # Prompts sent while a reply streams wait here as chips (_render_queue).
         self.queue_strip = tk.Frame(self.in_frame, bg=COLOR_BG)
-        self.queue_strip.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(0, PAD_S))
+        self.queue_strip.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(0, PAD_S))
         self.queue_strip.grid_remove()
 
         # The lime focus ring is the input's only accent.
@@ -779,18 +854,21 @@ class PeridotUI:
 
         self.entry.bind("<Return>", self._on_enter)
         self.entry.bind("<Shift-Return>", self._on_shift_enter)
+        self.entry.bind("<Up>", self._on_slash_up)
+        self.entry.bind("<Down>", self._on_slash_down)
+        self.entry.bind("<Tab>", self._on_slash_tab)
+        self.entry.bind("<Escape>", self._on_slash_escape)
         self.entry.bind("<KeyRelease>", self._on_key_release)
+        self.entry.bind("<FocusOut>", lambda _e: self.root.after(120, self._hide_slash_if_unfocused))
         self.entry.bind("<Button-3>", self._show_spellcheck_menu)
+        self.root.bind("<Configure>", lambda _e: self._hide_slash_popup(), add="+")
 
-        # entry | ATTACH | SEARCH | MIC | SEND, one builder so all four share
+        # entry | ATTACH | MIC | SEND, one builder so all three share
         # font, padding, 1px border and hover behaviour.
         self.btn_attach = self._input_button("ATTACH", self._attach_files, column=1)
-        # Arms web search for the next message only (see handle_input).
-        self.btn_search = self._input_button("[ ] SEARCH", self._toggle_web_armed, column=2)
-        self.btn_mic = self._input_button("MIC", self.handle_voice, column=3)
-        self.btn_send = self._input_button("SEND", self.handle_input, column=4)
+        self.btn_mic = self._input_button("MIC", self.handle_voice, column=2)
+        self.btn_send = self._input_button("SEND", self.handle_input, column=3)
         self._set_send_mode(False)
-        self._set_web_armed(False)
 
         # Fixed Status Telemetry Panel
         self.stat_bar = tk.Frame(self.root, bg=SURFACE, highlightthickness=0)
@@ -805,12 +883,6 @@ class PeridotUI:
             padx=PAD, pady=2, command=self._toggle_research
         )
         self.btn_research.pack(side=tk.LEFT, padx=PAD)
-
-        self.btn_web = tk.Button(
-            self.stat_bar, text="WEB: OFF", bg=SURFACE_2, fg=MUTED, font=FONT_UI,
-            padx=PAD, pady=2, command=self._toggle_web
-        )
-        self.btn_web.pack(side=tk.LEFT, padx=(0, PAD))
 
         for m in [("RAM", "bar_ram"), ("CPU", "bar_cpu"), ("VRAM", "bar_vram")]:
             self._add_monitor(m[0], m[1])
@@ -1090,12 +1162,17 @@ class PeridotUI:
 
         def task():
             try:
-                # the model the running engine actually serves (MODEL_PATH is stale after a prior swap)
-                previous = (_health_probe() or (0, {}))[1].get("model") or MODEL_PATH.name
+                # Prefer the full relative path from settings (health reports basename only).
+                try:
+                    stored_model = local_settings.get("model.active")
+                except Exception:
+                    stored_model = ""
+                previous = stored_model or (_health_probe() or (0, {}))[1].get("model") or MODEL_PATH.name
                 status, detail = run_model_swap(
                     name, post=_engine_post, spawn=lambda: spawn_server(name), health=_health_probe,
                     sleep=time.sleep, on_status=lambda s: self.ui_call(self._set_status, s),
-                    kill=_kill_spawned, restore=_restore_model, previous=previous)
+                    kill=_kill_spawned, restore=_restore_model, previous=previous,
+                    persist_local=_persist_model_local)
             except Exception as e:
                 status, detail = "failed", str(e)
             tail = tail_lines(LOG_PATH / "server.log") if status == "failed" else ""
@@ -1234,7 +1311,15 @@ class PeridotUI:
             self._small_button(row, text, cmd).pack(side=tk.LEFT, padx=(0, PAD))
         tk.Frame(parent, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, PAD_L))
 
-        self._section(parent, ">> WEB SEARCH (BETA):")
+        self._section(parent, ">> WEB SEARCH:")
+        self.web_enabled_var = tk.BooleanVar(value=True)
+        self.chk_web_enabled = tk.Checkbutton(
+            parent, text="Enable web search", variable=self.web_enabled_var,
+            command=self._toggle_web, bg=COLOR_BG, fg=MINT, selectcolor=SURFACE,
+            activebackground=COLOR_BG, activeforeground=LIME, font=FONT_UI,
+            anchor="w", highlightthickness=0, bd=0,
+        )
+        self.chk_web_enabled.pack(fill=tk.X, pady=(0, PAD_S))
         tk.Label(parent, text="SearXNG URL (optional; blank = DuckDuckGo)", bg=COLOR_BG, fg=MINT,
                  font=FONT_UI, anchor="w").pack(fill=tk.X)
         row = tk.Frame(parent, bg=COLOR_BG)
@@ -1245,7 +1330,7 @@ class PeridotUI:
         self.searxng_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=PAD_S)
         self._small_button(row, "SAVE", self._save_searxng).pack(side=tk.LEFT, padx=(PAD, 0))
         tk.Label(parent, text="Privacy: while web search is on, the model's search queries go to "
-                              "DuckDuckGo or your SearXNG server. Off by default.",
+                              "DuckDuckGo or your SearXNG server. On by default.",
                  bg=COLOR_BG, fg=MUTED, font=FONT_SMALL, anchor="w", justify=tk.LEFT,
                  wraplength=440).pack(fill=tk.X, pady=(0, PAD_L))
         tk.Frame(parent, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, PAD_L))
@@ -1342,10 +1427,8 @@ class PeridotUI:
                 self.display_system_message(f"SETTINGS | {label} not saved: {s['error']}")
                 self._load_settings()  # put the widgets back to what the server has
             return
-        self.web_enabled = bool(s.get("web.enabled"))
-        self.btn_web.config(text=f"WEB: {'ON' if self.web_enabled else 'OFF'}",
-                            fg=LIME if self.web_enabled else MUTED)
-        self._set_web_armed(self.web_armed and self.web_enabled)
+        self.web_enabled = bool(s.get("web.enabled", True))
+        self.web_enabled_var.set(self.web_enabled)
 
         self._allow_folders = [f for f in s.get("allow.folders", [])
                                if isinstance(f, dict) and isinstance(f.get("path"), str)]
@@ -1427,38 +1510,9 @@ class PeridotUI:
         self.display_system_message(f"MCP | Copied the Claude Code setup command:\n{cmd}\n"
                                     "For Codex CLI and Gemini CLI see mcp/README.md.")
 
-    # --- WEB SEARCH TOGGLES ---
+    # --- WEB SEARCH TOGGLE ---
     def _toggle_web(self):
-        """Status-bar WEB: enabling needs an installed, approved web_search plugin."""
-        want = not self.web_enabled
-
-        def task():
-            if want:
-                try:
-                    status = self._extensions_snapshot()["plugins"].get("web_search", {}).get("status")
-                except Exception as e:
-                    status = f"scan failed: {e}"
-                if status != "Approved":
-                    self.display_system_message(
-                        "WEB | Web search needs the web_search plugin installed and approved "
-                        f"(currently: {status or 'not installed'}). Open the EXTENSIONS tab, "
-                        "click INSTALL BUNDLED WEB SEARCH if shown, then select it and APPROVE.")
-                    self.ui_call(self.notebook.select, self.tab_extensions)
-                    return
-            self.ui_call(self._apply_settings, core_api.post_settings({"web.enabled": want}), "Web search")
-        threading.Thread(target=task, daemon=True).start()
-
-    def _toggle_web_armed(self):
-        if not self.web_enabled:
-            self.display_system_message("WEB | Web search is off. Turn on WEB in the status bar first.")
-            return
-        self._set_web_armed(not self.web_armed)
-
-    def _set_web_armed(self, armed):
-        self.web_armed = armed
-        self.btn_search.config(text="[x] SEARCH" if armed else "[ ] SEARCH")
-        self._style_button(self.btn_search, LIME if armed else (MINT if self.web_enabled else MUTED),
-                           border=LIME if armed else BORDER)
+        self._post_settings({"web.enabled": bool(self.web_enabled_var.get())}, "Web search")
 
     # --- ATTACHMENTS ---
     def _attach_files(self):
@@ -1564,8 +1618,6 @@ class PeridotUI:
                               ("RELOAD", lambda: self._refresh_extensions(force=True), MINT),
                               ("OPEN FOLDER", self._open_extensions_folder, MINT)):
             self._small_button(row, text, cmd, fg=fg).pack(side=tk.LEFT, padx=(0, PAD))
-        # Packed only while extensions/plugins/web_search is absent.
-        self.btn_install_web = self._small_button(row, "INSTALL BUNDLED WEB SEARCH", self._install_web_search)
 
         self._section(frame, ">> LOAD ERRORS")
         self.ext_errors = tk.Listbox(
@@ -1581,6 +1633,8 @@ class PeridotUI:
                     else s.get("plugins.approved") or {})
         plugins = {}
         for p in reg.plugins.values():
+            if p.name == "web_search":
+                continue
             plugins[p.name] = {
                 "name": p.name, "version": p.version, "description": p.description,
                 "permissions": dict(p.permissions), "tools": [t["name"] for t in p.tools],
@@ -1591,7 +1645,6 @@ class PeridotUI:
             "plugins": plugins,
             "errors": list(reg.errors),
             "settings": s,
-            "web_installed": (registry.EXTENSIONS_DIR / "plugins" / "web_search").exists(),
         }
 
     def _refresh_extensions(self, force=False):
@@ -1614,6 +1667,8 @@ class PeridotUI:
         tags = {"Approved": "ok", "Changed since approval": "changed", "Needs approval": "pending"}
         self.plugins_tree.delete(*self.plugins_tree.get_children())
         for p in snap["plugins"].values():
+            if p["name"] == "web_search":
+                continue
             self.plugins_tree.insert("", tk.END, iid=p["name"], tags=(tags[p["status"]],), values=(
                 p["name"], p["version"], p["status"], perm_summary(p["permissions"]), p["description"]))
 
@@ -1621,10 +1676,6 @@ class PeridotUI:
         for err in snap["errors"] or ["None."]:
             self.ext_errors.insert(tk.END, f" {err}")
 
-        if snap["web_installed"]:
-            self.btn_install_web.pack_forget()
-        else:
-            self.btn_install_web.pack(side=tk.LEFT, padx=(0, PAD))
         self._apply_settings(snap["settings"])
 
     def _use_skill(self, event=None):
@@ -1706,24 +1757,6 @@ class PeridotUI:
                     subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(root)])
             except Exception as e:
                 self.display_system_message(f"EXTENSIONS | Could not open {root}: {e}")
-        threading.Thread(target=task, daemon=True).start()
-
-    def _install_web_search(self):
-        def task():
-            src = Path(registry.__file__).parent / "bundled" / "web_search"
-            dst = registry.EXTENSIONS_DIR / "plugins" / "web_search"
-            try:
-                # Overwrite: an older copy keeps running without later fixes. The
-                # pinned hash then differs, so the user re-approves the new code.
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-                snap = self._extensions_snapshot(force=True)
-            except Exception as e:
-                self.display_system_message(f"EXTENSIONS | Install failed: {e}")
-                return
-            self.display_system_message(
-                "EXTENSIONS | web_search installed or updated (needs approval). Select it and click APPROVE.")
-            self.ui_call(self._apply_extensions, snap)
         threading.Thread(target=task, daemon=True).start()
 
     def _bind_shortcuts(self):
@@ -2158,7 +2191,133 @@ class PeridotUI:
             pass
 
     # --- INPUT HANDLERS ---
+    def _slash_menu_enabled(self):
+        try:
+            return local_settings.get("ui.slash_menu") is not False
+        except Exception:
+            return True
+
+    def _slash_visible(self):
+        return self._slash_popup is not None and bool(self._slash_items)
+
+    def _hide_slash_popup(self):
+        if self._slash_popup is not None:
+            try:
+                self._slash_popup.destroy()
+            except tk.TclError:
+                pass
+            self._slash_popup = None
+        self._slash_items = []
+        self._slash_rows = []
+        self._slash_idx = 0
+
+    def _hide_slash_if_unfocused(self):
+        if self._slash_popup is None:
+            return
+        try:
+            focus = self.root.focus_get()
+            if focus is self.entry or (focus is not None and str(focus).startswith(str(self._slash_popup))):
+                return
+        except tk.TclError:
+            pass
+        self._hide_slash_popup()
+
+    def _render_slash_highlight(self):
+        for i, (row, cmd_lbl, desc_lbl) in enumerate(self._slash_rows):
+            active = (i == self._slash_idx)
+            bg = SURFACE_2 if active else SURFACE
+            fg_cmd = LIME if active else MINT
+            fg_desc = MINT if active else MUTED
+            row.configure(bg=bg)
+            cmd_lbl.configure(bg=bg, fg=fg_cmd)
+            desc_lbl.configure(bg=bg, fg=fg_desc)
+
+    def _accept_slash_item(self, idx=None):
+        if not self._slash_items:
+            return
+        i = self._slash_idx if idx is None else max(0, min(idx, len(self._slash_items) - 1))
+        insert_text = self._slash_items[i][1]
+        self._hide_slash_popup()
+        self.entry.delete("1.0", tk.END)
+        self.entry.insert("1.0", insert_text)
+        self.entry.mark_set(tk.INSERT, tk.END)
+        self._adjust_input_height()
+        self.entry.focus_set()
+
+    def _update_slash_popup(self):
+        if not self._slash_menu_enabled():
+            self._hide_slash_popup()
+            return
+        raw = self.entry.get("1.0", "end-1c")
+        items = slash_palette_items(raw)[:8]
+        if not items:
+            self._hide_slash_popup()
+            return
+        self._slash_items = items
+        self._slash_idx = min(self._slash_idx, len(items) - 1)
+        if self._slash_popup is None:
+            pop = tk.Toplevel(self.root)
+            pop.overrideredirect(True)
+            pop.configure(bg=BORDER, padx=1, pady=1)
+            self._slash_popup = pop
+        else:
+            for child in self._slash_popup.winfo_children():
+                child.destroy()
+        container = tk.Frame(self._slash_popup, bg=SURFACE)
+        container.pack(fill=tk.BOTH, expand=True)
+        self._slash_rows = []
+        for idx, (cmd, _insert, desc) in enumerate(items):
+            row = tk.Frame(container, bg=SURFACE, cursor="hand2")
+            row.pack(fill=tk.X)
+            cmd_lbl = tk.Label(row, text=cmd, font=FONT_CODE, bg=SURFACE, fg=MINT, anchor="w", width=19, padx=PAD)
+            cmd_lbl.pack(side=tk.LEFT, pady=PAD_S)
+            desc_lbl = tk.Label(row, text=desc, font=FONT_UI, bg=SURFACE, fg=MUTED, anchor="w", padx=PAD)
+            desc_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, pady=PAD_S)
+            for w in (row, cmd_lbl, desc_lbl):
+                w.bind("<Button-1>", lambda _e, i=idx: self._accept_slash_item(i))
+                w.bind("<Enter>", lambda _e, i=idx: self._set_slash_index(i))
+            self._slash_rows.append((row, cmd_lbl, desc_lbl))
+        self._render_slash_highlight()
+        self._slash_popup.update_idletasks()
+        ex = self.entry.winfo_rootx()
+        ey = self.entry.winfo_rooty()
+        ew = max(460, min(self.entry.winfo_width(), 720))
+        ph = self._slash_popup.winfo_reqheight()
+        self._slash_popup.geometry(f"{ew}x{ph}+{ex}+{max(0, ey - ph - 4)}")
+
+    def _set_slash_index(self, idx):
+        if self._slash_items:
+            self._slash_idx = max(0, min(idx, len(self._slash_items) - 1))
+            self._render_slash_highlight()
+
+    def _on_slash_up(self, _event):
+        if not self._slash_visible():
+            return
+        self._set_slash_index((self._slash_idx - 1) % len(self._slash_items))
+        return "break"
+
+    def _on_slash_down(self, _event):
+        if not self._slash_visible():
+            return
+        self._set_slash_index((self._slash_idx + 1) % len(self._slash_items))
+        return "break"
+
+    def _on_slash_tab(self, _event):
+        if not self._slash_visible():
+            return
+        self._accept_slash_item()
+        return "break"
+
+    def _on_slash_escape(self, _event):
+        if not self._slash_visible():
+            return
+        self._hide_slash_popup()
+        return "break"
+
     def _on_enter(self, event):
+        if self._slash_visible():
+            self._accept_slash_item()
+            return "break"
         self.handle_input()
         return "break"
 
@@ -2167,6 +2326,8 @@ class PeridotUI:
 
     def _on_key_release(self, event):
         self._adjust_input_height()
+        if getattr(event, "keysym", "") not in ("Up", "Down", "Return", "Tab", "Escape"):
+            self._update_slash_popup()
         if not self.is_processing:
             if hasattr(self, '_spellcheck_timer'):
                 self.root.after_cancel(self._spellcheck_timer)
@@ -2185,6 +2346,7 @@ class PeridotUI:
         self.entry.see(tk.INSERT)
 
     def handle_input(self):
+        self._hide_slash_popup()
         t = self.entry.get("1.0", tk.END).strip()
         if not t: return
         if len(t) > INPUT_MAX_CHARS:
@@ -2192,8 +2354,7 @@ class PeridotUI:
             self.display_system_message(
                 f"Message is {len(t):,} characters; the limit is {INPUT_MAX_CHARS:,}. Shorten it and send again.")
             return
-        web = self.web_armed  # one message only
-        self._set_web_armed(False)
+        web = False
 
         self.entry.delete("1.0", tk.END)
         self._adjust_input_height()
@@ -2686,3 +2847,8 @@ class PeridotUI:
             core_api.post_cancel()  # os._exit below would leave the engine generating
         self.root.destroy()
         os._exit(0)
+
+
+if __name__ == "__main__":
+    from main import main
+    main()
