@@ -64,6 +64,8 @@ def test_atomic_write_leaves_no_tmp_file(store):
     settings.update({"web.searxng_url": "http://127.0.0.1:8888"})
     assert store.exists()
     assert list(store.parent.glob("*.tmp")) == []
+    assert list(store.parent.glob("*.lock")) == []
+    assert settings.get("ui.slash_menu") is True
 
 
 def test_returned_values_are_copies(store):
@@ -93,11 +95,11 @@ def _status(resp):
 
 
 def test_route_get_and_post_round_trip(server):
-    assert server.get_settings()["web.enabled"] is False
-    server.request.json = {"web.enabled": True}
+    assert server.get_settings()["web.enabled"] is True
+    server.request.json = {"web.enabled": False}
     resp = server.post_settings()
     assert _status(resp) == 200
-    assert resp["web.enabled"] is True
+    assert resp["web.enabled"] is False
     assert "restart_required" not in resp
     assert server.env_writes == []
 
