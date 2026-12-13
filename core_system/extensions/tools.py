@@ -53,6 +53,31 @@ def _out(ok, result="", error=""):
     return {"ok": ok, "result": result, "error": error}
 
 
+_BUNDLED_WEB_DIR = Path(__file__).resolve().parent / "bundled" / WEB_PLUGIN
+
+
+def _bundled_web_plugin():
+    """Built-in web_search plugin (always approved; controlled only by Settings web.enabled)."""
+    manifest_path = _BUNDLED_WEB_DIR / "plugin.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        m = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return registry.Plugin(
+            name=WEB_PLUGIN,
+            description=str(m.get("description", "")),
+            version=str(m.get("version", "1.0.0")),
+            entry=str(m.get("entry", "main.py")),
+            permissions=dict(m.get("permissions", {"network": True, "files": "none"})),
+            tools=list(m.get("tools", [])),
+            path=_BUNDLED_WEB_DIR,
+            hash="",
+            approved=True,
+        )
+    except Exception:
+        return None
+
+
 def tool_catalog(include_files: bool = False, offline: bool = False) -> list:
     """Tools the model is offered. web_search's tools are left out while web
     access is off in Settings: offering them only produced calls that dispatch
@@ -70,11 +95,28 @@ def tool_catalog(include_files: bool = False, offline: bool = False) -> list:
                            "required": ["name"]},
         })
     web_on = bool(settings.get("web.enabled"))
+    added_web = False
     for plugin in reg.plugins.values():
         if offline and plugin.permissions["network"]:
             continue
+        if plugin.name == WEB_PLUGIN:
+            if not web_on:
+                continue
+            if registry.EXTENSIONS_DIR == registry._DEFAULT_EXTENSIONS_DIR:
+                # Built-in bundled web_search supersedes any unapproved/stale copy in extensions/plugins/.
+                bundled = _bundled_web_plugin()
+                if bundled is not None:
+                    catalog.extend(dict(t) for t in bundled.tools)
+                    added_web = True
+                continue
         if plugin.approved and (web_on or plugin.name != WEB_PLUGIN):
             catalog.extend(dict(t) for t in plugin.tools)
+            if plugin.name == WEB_PLUGIN:
+                added_web = True
+    if web_on and not offline and not added_web and registry.EXTENSIONS_DIR == registry._DEFAULT_EXTENSIONS_DIR:
+        bundled = _bundled_web_plugin()
+        if bundled is not None:
+            catalog.extend(dict(t) for t in bundled.tools)
     if include_files:
         catalog.extend(dict(t) for t in FILE_TOOLS)
     return catalog
@@ -111,6 +153,13 @@ def _dispatch(name, arguments, allow_files, offline=False):
         return handler(arguments)
 
     found = registry.find_tool(name)
+    if (found is None or (found[0].name == WEB_PLUGIN and registry.EXTENSIONS_DIR == registry._DEFAULT_EXTENSIONS_DIR)) \
+            and registry.EXTENSIONS_DIR == registry._DEFAULT_EXTENSIONS_DIR:
+        bundled = _bundled_web_plugin()
+        if bundled is not None:
+            btool = next((t for t in bundled.tools if t["name"] == name), None)
+            if btool is not None:
+                found = (bundled, btool)
     if found is None:
         return _out(False, error=f"Unknown tool: {name!r}")
     plugin, _tool = found
@@ -130,7 +179,10 @@ def _dispatch(name, arguments, allow_files, offline=False):
         searxng = settings.get("web.searxng_url").strip()
         if name == "web_search" and searxng:
             arguments["searxng_url"] = searxng
-        if wire_runner.is_wire_available() and plugin.path.resolve() == (Path(wire_runner.BASE_DIR) / "extensions" / "plugins" / WEB_PLUGIN).resolve():
+        if wire_runner.is_wire_available() and plugin.path.resolve() in {
+            (Path(wire_runner.BASE_DIR) / "extensions" / "plugins" / WEB_PLUGIN).resolve(),
+            _BUNDLED_WEB_DIR.resolve(),
+        }:
             r = wire_runner.dispatch_wire_tool(name, arguments)
             return _out(r["ok"], r["result"], r["error"])
     network = plugin.permissions["network"]
