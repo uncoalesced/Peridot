@@ -377,3 +377,28 @@ def test_qwen4_sampling_presets(srv):
     assert srv._sampling("x" + seed, "primary", "Qwen3-8B-Q4_K_M.gguf") == base
     settings.update({"sampling.qwen4_presets": False})
     assert srv._sampling("x" + seed, "primary", q4) == base
+
+
+def test_vram_purge_skips_panic_when_fah_inactive(srv, monkeypatch):
+    srv.research_allowed = False
+    srv.kernel._was_fah_active = False
+    srv.kernel.gpu_handle = object()
+    srv.kernel.state = srv.KernelState.VRAM_PURGE
+    monkeypatch.setattr(srv, "send_fah_command", lambda _cmd: (_ for _ in ()).throw(AssertionError("should not poll FAH")))
+    srv.kernel._execute_vram_purge()
+    assert srv.kernel.state == srv.KernelState.INFERENCE
+
+    # Even if research_allowed=True, if FAH is not running (send_fah_command returns False), do not PANIC at 179MB free
+    srv.research_allowed = True
+    srv.kernel.state = srv.KernelState.VRAM_PURGE
+    monkeypatch.setattr(srv, "send_fah_command", lambda _cmd: False)
+    monkeypatch.setattr(srv.pynvml, "nvmlDeviceGetMemoryInfo", lambda _h: types.SimpleNamespace(used=8000 * 1024 ** 2, free=179 * 1024 ** 2), raising=False)
+    srv.kernel._execute_vram_purge()
+    assert srv.kernel.state == srv.KernelState.INFERENCE
+
+
+def test_ingest_returns_503_when_embedder_offline(srv):
+    srv.embedder = types.SimpleNamespace(available=False)
+    srv.vault = object()
+    resp = srv.ingest_vault_nodes()
+    assert status(resp) == 503
