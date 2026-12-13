@@ -21,17 +21,17 @@ import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
-SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.I)
+SPLIT_RE = re.compile(r"^(.*)-(\d+)-of-(\d+)\.gguf$", re.I)
 
 
 def shard_paths(path) -> list[Path]:
-    """Every shard of a split GGUF (-00001-of-0000N), or [path]. Raises ValueError if one is missing."""
+    """Every shard of a split GGUF (-00001-of-0000N or -01-of-0N), or [path]. Raises ValueError if one is missing."""
     p = Path(path)
     m = SPLIT_RE.match(p.name)
     if not m:
         return [p]
-    stem, total = m.group(1), int(m.group(3))
-    shards = [p.with_name(f"{stem}-{i:05d}-of-{total:05d}.gguf") for i in range(1, total + 1)]
+    stem, width, total = m.group(1), len(m.group(2)), int(m.group(3))
+    shards = [p.with_name(f"{stem}-{i:0{width}d}-of-{total:0{width}d}.gguf") for i in range(1, total + 1)]
     missing = [s.name for s in shards if not s.is_file()]
     if missing:
         raise ValueError(f"Split GGUF is missing shard(s): {missing}")
