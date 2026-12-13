@@ -36,6 +36,7 @@ class SovereignKernel:
         self.state_changed = threading.Condition(self.state_lock)
         self.event_queue = queue.Queue()
         self.is_running = True
+        self._was_fah_active = False
         
         # Initialize Nvidia Management Library
         try:
@@ -178,6 +179,7 @@ class SovereignKernel:
 
         if event == "PROMPT_RECEIVED":
             if current in [KernelState.IDLE, KernelState.FAH_ACTIVE]:
+                self._was_fah_active = (current == KernelState.FAH_ACTIVE)
                 self.request_state_change(KernelState.INTERRUPT_WAIT, "Inference requested.")
                 self.request_state_change(KernelState.VRAM_PURGE, "Initiating hardware handoff.")
                 self._execute_vram_purge()
