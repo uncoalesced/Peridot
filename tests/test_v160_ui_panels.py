@@ -328,32 +328,40 @@ def test_panels_exist(live_ui):
     app = live_ui
     tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
     assert any("EXTENSIONS" in t for t in tabs) and len(tabs) == 4
-    for name in ("btn_attach", "btn_search", "btn_web", "skills_tree", "plugins_tree",
-                 "folder_list", "searxng_entry", "btn_install_web", "ext_errors"):
+    for name in ("btn_attach", "chk_web_enabled", "skills_tree", "plugins_tree",
+                 "folder_list", "searxng_entry", "ext_errors"):
         assert hasattr(app, name), name
+    for removed in ("btn_search", "btn_web", "btn_install_web"):
+        assert not hasattr(app, removed), removed
 
 
 def test_settings_and_extensions_render(live_ui):
     app = live_ui
     app._apply_settings({"error": "offline"})  # silent no-op without a label
     app._apply_settings(SETTINGS)
-    assert app.web_enabled and app.btn_web.cget("text") == "WEB: ON"
+    assert app.web_enabled and app.web_enabled_var.get() is True
     assert app.folder_list.get(0).strip() == "[RW] C:\\data"
     assert app.idle_min_var.get() == "10" and app.review_s_var.get() == "90"
     assert app.model_invoke_var.get() is False
 
     app._apply_extensions({
         "skills": [("summarise", "Summarise text")],
-        "plugins": {"web_search": {"name": "web_search", "version": "1.0.0", "description": "d",
-                                   "permissions": {"network": True, "files": "none"},
-                                   "tools": ["web_search"], "hash": "h",
-                                   "status": "Changed since approval"}},
+        "plugins": {
+            "web_search": {"name": "web_search", "version": "1.0.0", "description": "d",
+                           "permissions": {"network": True, "files": "none"},
+                           "tools": ["web_search"], "hash": "h",
+                           "status": "Changed since approval"},
+            "demo": {"name": "demo", "version": "1.0.0", "description": "d",
+                     "permissions": {"network": False, "files": "none"},
+                     "tools": ["demo_tool"], "hash": "h",
+                     "status": "Approved"},
+        },
         "errors": ["plugins/bad: tools must be a non-empty list"],
-        "settings": SETTINGS, "web_installed": False,
+        "settings": SETTINGS,
     })
-    assert app.plugins_tree.item("web_search", "values")[2] == "Changed since approval"
+    assert "web_search" not in app.plugins_tree.get_children()
+    assert app.plugins_tree.item("demo", "values")[2] == "Approved"
     assert "bad" in app.ext_errors.get(0)
-    assert app.btn_install_web.winfo_manager() == "pack"
 
     app.skills_tree.selection_set("summarise")
     app._use_skill()
@@ -361,25 +369,22 @@ def test_settings_and_extensions_render(live_ui):
     app.entry.delete("1.0", "end")
 
 
-def test_search_arms_one_message_only(live_ui):
+def test_settings_web_toggle_and_send_without_bottom_bar(live_ui):
     app = live_ui
     app._apply_settings(SETTINGS)
-    app._toggle_web_armed()
-    assert app.web_armed and app.btn_search.cget("text") == "[x] SEARCH"
+    assert app.web_enabled and app.web_enabled_var.get() is True
+    app._apply_settings({**SETTINGS, "web.enabled": False})
+    assert not app.web_enabled and app.web_enabled_var.get() is False
     app.entry.insert("1.0", "look this up")
     app.handle_input()
     deadline = time.time() + 5
     while not app.core.calls and time.time() < deadline:
         time.sleep(0.01)
-    assert app.core.calls[-1] == ("look this up", True)
-    assert not app.web_armed and app.btn_search.cget("text") == "[ ] SEARCH"
+    assert app.core.calls[-1] == ("look this up", False)
     while app._ui_queue.empty() and time.time() < deadline:
         time.sleep(0.01)
     _drain(app)  # runs _finish
     assert not app.is_processing
-    app.root.update()  # the notice is posted with after(0), once the reply is drawn
-    text = app.chat.get("1.0", "end")
-    assert text.rstrip().endswith("> look this up\nok\n\n>> Web search is unavailable right now.")
 
 
 def test_tool_chips_sit_above_the_stream(live_ui):
