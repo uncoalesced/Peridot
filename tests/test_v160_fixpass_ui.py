@@ -316,8 +316,8 @@ def _grid_col(widget):
 
 def test_input_row_order_and_alignment(live_ui):
     app = live_ui
-    row = [app.entry, app.btn_attach, app.btn_search, app.btn_mic, app.btn_send]
-    assert [_grid_col(w) for w in row] == [0, 1, 2, 3, 4]
+    row = [app.entry, app.btn_attach, app.btn_mic, app.btn_send]
+    assert [_grid_col(w) for w in row] == [0, 1, 2, 3]
     assert {w.grid_info()["row"] for w in row} == {row[0].grid_info()["row"]}
     assert all(w.grid_info()["sticky"] == "nesw" for w in row)
     buttons = row[1:]
@@ -329,7 +329,7 @@ def test_input_row_order_and_alignment(live_ui):
 
 def test_hover_lights_border_and_send_fills(live_ui):
     app = live_ui
-    for btn in (app.btn_attach, app.btn_search, app.btn_mic, app.btn_send):
+    for btn in (app.btn_attach, app.btn_mic, app.btn_send):
         assert btn.bind("<Enter>") and btn.bind("<Leave>")
     app._hover_button(app.btn_mic, True)
     assert app.btn_mic.cget("highlightbackground").upper() == ui.LIME
@@ -443,3 +443,56 @@ def test_swap_done_refreshes_label_and_reenables(live_ui):
     app._swap_done("new.gguf", "failed", "timeout", "boom")
     _drain(app, lambda: "boom" in app.chat.get("1.0", "end"))
     assert app.lbl_status.cget("text") == "FSM: ENGINE OFFLINE"
+
+
+def test_model_swap_recovers_when_server_is_dead(tmp_path):
+    eng = _Engine(boot_s=2, model="Qwen3.8-27B-UD-IQ1_S.gguf")
+    eng.up = False  # previous swap crashed server.py
+    persisted = []
+
+    def persist_local(name):
+        persisted.append(name)
+        return {}
+
+    status, model = ui.run_model_swap(
+        "Qwen3.8-27B-UD-IQ1_S.gguf", post=eng.post, spawn=eng.spawn,
+        health=eng.health, sleep=lambda _s: None, persist_local=persist_local,
+    )
+    assert (status, model) == ("ok", "Qwen3.8-27B-UD-IQ1_S.gguf")
+    assert persisted == ["Qwen3.8-27B-UD-IQ1_S.gguf"]
+    assert eng.posts == [("/settings", {"model.active": "Qwen3.8-27B-UD-IQ1_S.gguf"})] and eng.spawned
+
+    # Validation failures still reject cleanly offline
+    rejected = ui.run_model_swap(
+        "missing.gguf", post=eng.post, spawn=eng.spawn, health=lambda: None,
+        sleep=lambda _s: None, persist_local=lambda _n: {"error": "Model not found"},
+    )
+    assert rejected == ("rejected", "Model not found")
+
+
+def test_model_choices_multi_shard_and_skips_embeddings(tmp_path):
+    sub = tmp_path / "qwen4" / "UD-IQ2_XS"
+    sub.mkdir(parents=True)
+    _sized(sub / "Qwen4-35B-00001-of-00002.gguf", 2 * 1024 ** 3)
+    _sized(sub / "Qwen4-35B-00002-of-00002.gguf", 2 * 1024 ** 3)
+    emb = tmp_path / "embeddings" / "all-MiniLM-L6-v2"
+    emb.mkdir(parents=True)
+    (emb / "config.json").write_text("{}")
+    _sized(emb / "model.safetensors", 1024 ** 3)
+
+    choices = ui.model_choices(tmp_path, 8.0)
+    assert len(choices) == 1
+    assert choices[0][1] == "qwen4/UD-IQ2_XS/Qwen4-35B-00001-of-00002.gguf"
+    assert "4.0 GB (2 shards)" in choices[0][0]
+
+
+def test_slash_palette_items_filtering():
+    skills = [SimpleNamespace(name="code-review", description="Review a diff")]
+    all_items = ui.slash_palette_items("/", skills=skills)
+    cmds = [c for c, _, _ in all_items]
+    assert "/help" in cmds and "/research status" in cmds and "/code-review" in cmds
+
+    res_items = ui.slash_palette_items("/res", skills=skills)
+    assert [c for c, _, _ in res_items] == ["/research status", "/research enable", "/research disable"]
+    assert ui.slash_palette_items("/code", skills=skills) == [("/code-review", "/code-review ", "Review a diff")]
+    assert ui.slash_palette_items("hello", skills=skills) == []
