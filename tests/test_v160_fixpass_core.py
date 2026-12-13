@@ -125,9 +125,9 @@ def ext(tmp_path):
 
 
 def test_tool_catalog_hides_web_tools_when_web_disabled(ext):
-    assert [t["name"] for t in tools.tool_catalog()] == []
-    settings.update({"web.enabled": True})
     assert [t["name"] for t in tools.tool_catalog()] == ["web_search", "web_fetch"]
+    settings.update({"web.enabled": False})
+    assert [t["name"] for t in tools.tool_catalog()] == []
 
 
 def test_render_tools_block_teaches_xml():
