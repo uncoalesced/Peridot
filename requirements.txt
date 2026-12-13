@@ -47,7 +47,7 @@ llama_cpp_python==0.3.23
 
 # --- RAG / embeddings / vector storage ---
 numpy==1.26.4
-sentence-transformers==5.3.0
+sentence-transformers==6.3.0
 safetensors==0.8.0
 pypdf==7.3.0
 cryptography==51.0.1
