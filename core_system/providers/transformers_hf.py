@@ -158,6 +158,13 @@ class TransformersProvider(BaseInferenceProvider):
         if not (self.model_path / "config.json").is_file():
             raise ProviderLoadError(f"Not a Hugging Face model folder: {self.model_path}")
 
+        from config import missing_safetensors_shards
+        missing = missing_safetensors_shards(self.model_path)
+        if missing:
+            raise ProviderLoadError(
+                f"Missing safetensors shard(s) in {self.model_path.name}: {', '.join(missing)}"
+            )
+
         try:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
