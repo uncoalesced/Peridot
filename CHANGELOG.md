@@ -12,6 +12,9 @@ All notable changes to the Peridot Sovereign Kernel are documented in this file.
 - Dynamic recursive model discovery (`discover_models()`), multi-shard GGUF and safetensors validation/sizing, and standby boot when `models/` has no active weights.
 - Interactive `/` command and skill autocomplete palette in the UI (`ui.slash_menu` setting), plus `python ui.py` entrypoint guard.
 
+### Changed
+- Web search is on by default (`web.enabled` is true) and the bundled `web_search` plugin works without an approved copy in `extensions/`. Turn WEB off in Settings to stay offline.
+
 ### Fixed
 - Tiered/MoE/PLE GGUF routing (including `qwen4exp` split models) now computes the placement plan at boot so `provider_for()` selects `llama-server` or `strata-poly` instead of falling back to in-process `llama-cpp-python`.
 - Dead-server model swap recovery in `ui.py` (no longer fails with `WinError 10061` when restarting from a crashed engine).
