@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-## Licence summary (v1.6.1)
+## Licence summary (v1.6.2)
 
 | Component | Licence | How Peridot uses it |
 |---|---|---|
