@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "peridot-ctl"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "peridot-gguf",
  "peridot-planner",
@@ -13,15 +13,15 @@ dependencies = [
 
 [[package]]
 name = "peridot-gguf"
-version = "1.6.1"
+version = "1.6.2"
 
 [[package]]
 name = "peridot-planner"
-version = "1.6.1"
+version = "1.6.2"
 
 [[package]]
 name = "peridot-probe"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "peridot-planner",
 ]
