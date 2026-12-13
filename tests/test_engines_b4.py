@@ -318,3 +318,24 @@ def test_basalt_selected_when_gate_passes_and_command_is_loopback_only(tmp_path,
     assert cmd.count("--host") == 1 and "0.0.0.0" not in cmd and "*" not in cmd
     assert not {"--api-key", "--config", "--allowed-host", "--cors-origin"} & set(cmd)
     assert "--kv" in cmd and "int8" in cmd and "--ple-io" in cmd
+
+
+def test_qwen4exp_tier_plan_routes_to_llama_server_or_strata(tmp_path, monkeypatch):
+    model = tmp_path / "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
+    model.write_bytes(b"x")
+    real_plan = {
+        "model": {"name": "Qwen4-35B-A3B", "family": "qwen4exp", "n_layers": 41, "n_experts": 256, "moe": True},
+        "experts": {"llama_n_cpu_moe": 26},
+        "ple": {"bytes": 11520258048, "tensors": 1, "placement": "disk_mmap"},
+        "llama_flags": ["-ngl", "999", "--n-cpu-moe", "26", "--override-tensor", "(ngram|engram|per_layer_token_embd)=CPU", "-fa", "on", "-c", "4096"],
+        "strata_flags": ["--expert-profile", "--vram-pool", "--kv", "fp16"],
+    }
+    settings.update({"engine.selector": "auto", "engine.strata_gate_passed": False})
+    got = provider_for(model, plan=real_plan)
+    assert isinstance(got, LlamaServerProvider)
+    assert "--n-cpu-moe" in got.flags and "--override-tensor" in got.flags
+
+    _strata_home(tmp_path, monkeypatch)
+    settings.update({"engine.strata_gate_passed": True})
+    got_strata = provider_for(model, plan=real_plan)
+    assert isinstance(got_strata, StrataPolyProvider) and got_strata.family == "qwen4exp"
