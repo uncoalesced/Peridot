@@ -140,9 +140,19 @@ def _read_hf_json(model_dir: Path, name: str) -> dict:
 
 
 def _hf_format(model_dir: Path) -> str:
+    tok_cfg_dict = _read_hf_json(model_dir, "tokenizer_config.json")
+    template = str(tok_cfg_dict.get("chat_template", ""))
+    try:
+        template += (Path(model_dir) / "chat_template.jinja").read_text(encoding="utf-8")
+    except OSError:
+        pass
+    hit = next((fmt for marker, fmt in _TEMPLATE_MARKERS if marker in template), None)
+    if hit:
+        return hit
+
     model_type = _read_hf_json(model_dir, "config.json").get("model_type", "")
     if model_type == "llama":
-        tok_cfg = json.dumps(_read_hf_json(model_dir, "tokenizer_config.json"))
+        tok_cfg = json.dumps(tok_cfg_dict)
         return "llama3" if "<|start_header_id|>" in tok_cfg else "chatml"
     return _HF_MODEL_TYPE_TO_FORMAT.get(model_type, "chatml")
 
