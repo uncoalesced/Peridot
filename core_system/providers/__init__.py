@@ -94,6 +94,25 @@ def _setting(key: str, default: Any) -> Any:
         return default
 
 
+_TIER_ONLY_FLAGS = frozenset(("--n-cpu-moe", "--override-tensor", "--spec-type"))
+_LLAMA_SERVER_ONLY_FAMILIES = frozenset(("qwen4exp",))
+
+
+def _plan_needs_tiering(plan_get) -> bool:
+    if plan_get("needs_tiering", False):
+        return True
+    experts = plan_get("experts") or {}
+    if isinstance(experts, dict) and (experts.get("llama_n_cpu_moe") or 0) > 0:
+        return True
+    if plan_get("ple"):
+        return True
+    flags = plan_get("llama_flags") or ()
+    if any(str(f) in _TIER_ONLY_FLAGS for f in flags):
+        return True
+    family = str((plan_get("model") or {}).get("family") or "").lower()
+    return family in _LLAMA_SERVER_ONLY_FAMILIES
+
+
 def _resolve_engine(path: Path, engine: str | None, plan_get, options: dict) -> str | None:
     """Engine name for a .gguf: explicit arg / env PERIDOT_ENGINE, else the "engine.selector" setting.
 
@@ -108,7 +127,7 @@ def _resolve_engine(path: Path, engine: str | None, plan_get, options: dict) -> 
                 and strata_poly.status()[0]):
             options["family"] = family
             return "strata-poly"
-        return "llama-server" if plan_get("needs_tiering", False) else None
+        return "llama-server" if _plan_needs_tiering(plan_get) else None
     if engine == "strata-poly" and family:
         options["family"] = family
     return None if engine in ("llama.cpp", "llamacpp") else engine
