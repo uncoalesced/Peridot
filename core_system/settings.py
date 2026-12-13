@@ -9,9 +9,11 @@
 # and keep the default's type; a missing or corrupt file degrades to defaults.
 
 import copy
+import contextlib
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 from config import STORAGE_PATH
@@ -20,7 +22,7 @@ from core_system.audit import ghost
 
 DEFAULTS = {
     "extensions.model_invoke": True,
-    "web.enabled": False,
+    "web.enabled": True,
     "web.searxng_url": "",
     "allow.folders": [],
     "invocation.idle_unload_s": 300,
@@ -47,6 +49,8 @@ DEFAULTS = {
     "models.allow_noncommercial": False,
     # Tier planner (B8): use tools/peridot-ctl(.exe) when present; any failure falls back to the Python planner.
     "tiering.rust_ctl": True,
+    # Interactive '/' slash command autocomplete popup in the UI chat box.
+    "ui.slash_menu": True,
     # Computer use (core_system/computer): scaffold only in v1.6.0, off.
     "computer.enabled": False,
     "computer.require_approval": True,
@@ -118,6 +122,31 @@ def get(key):
         return copy.deepcopy(_load().get(key, DEFAULTS[key]))
 
 
+@contextlib.contextmanager
+def _cross_process_lock(timeout_s: float = 5.0):
+    """Serialize settings.json writes across UI and server processes via O_EXCL."""
+    lock_path = _path.with_suffix(_path.suffix + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout_s
+    fd = None
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            if time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
+            lock_path.unlink(missing_ok=True)
+            deadline = time.monotonic() + timeout_s
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        lock_path.unlink(missing_ok=True)
+
+
 def update(changes):
     if not isinstance(changes, dict):
         raise ValueError("Settings update must be an object")
@@ -126,14 +155,14 @@ def update(changes):
             raise ValueError(f"Unknown setting: {key}")
         if not _type_ok(key, value):
             raise ValueError(f"Setting {key} expects {type(DEFAULTS[key]).__name__}")
-    # shortcut: _lock is per process; the UI and the server writing at the same
-    # instant can lose one change. Add a file lock if settings writes get frequent.
     with _lock:
-        data = dict(_load())
-        data.update(changes)
-        _path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _path.with_suffix(_path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(tmp, _path)
-        _cache["mtime"] = None  # force a re-read on next access
+        with _cross_process_lock():
+            _cache["mtime"] = None
+            data = dict(_load())
+            data.update(changes)
+            _path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = _path.with_suffix(_path.suffix + ".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.replace(tmp, _path)
+            _cache["mtime"] = None  # force a re-read on next access
     return all()
