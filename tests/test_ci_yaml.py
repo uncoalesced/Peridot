@@ -25,7 +25,8 @@ def test_pypi_job_only_runs_for_stable_tags():
     for p in WORKFLOWS:
         for name, job in _load(p).get("jobs", {}).items():
             if "pypi" in name.lower():
-                assert "contains(github.ref_name, '-')" in str(job.get("if")), f"{p.name}:{name} must skip pre-release tags"
+                cond = str(job.get("if"))  # tag flow skips pre-releases; manual flow runs from main only
+                assert "contains(github.ref_name, '-')" in cond or "github.ref == 'refs/heads/main'" in cond, f"{p.name}:{name} needs a release guard"
                 assert job.get("environment") == "pypi" and job["permissions"] == {"id-token": "write"}
 
 
