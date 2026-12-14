@@ -1,6 +1,6 @@
 name: Publish to PyPI (manual)
 
-# Run by hand (Actions tab, or `gh workflow run pypi-manual.yml`) to publish the
+# Run by hand (Actions tab, or `gh workflow run submit-pypi.yml`) to publish the
 # version in pyproject.toml from main without a new tag. PyPI refuses to
 # re-upload a version, so a second run for the same version fails by design.
 on:
