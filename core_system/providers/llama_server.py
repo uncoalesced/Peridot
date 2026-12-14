@@ -42,7 +42,8 @@ from core_system.providers.base import (
 
 logger = logging.getLogger("Peridot-Provider-LlamaServer")
 
-ROOT = Path(__file__).resolve().parents[2]
+from core_system.paths import DATA_DIR  # noqa: E402
+ROOT = DATA_DIR  # tools/ and storage/ live in the data dir
 DEFAULT_BIN = ROOT / "tools" / "llama-server" / "llama-server.exe"
 _OFF = {"off", "none", "false", "0", "disabled"}
 
