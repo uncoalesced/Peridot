@@ -35,7 +35,8 @@ import psutil
 
 from core_system.extensions.sandbox import _ENV_KEEP
 
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
+from core_system.paths import DATA_DIR  # noqa: E402
+BASE_DIR = DATA_DIR  # tools/, storage/ and extensions/ live in the data dir
 _WEB_PLUGIN_MAIN = Path(__file__).resolve().parent / "bundled" / "web_search" / "main.py"
 # What wire needs beyond the sandbox's base set: home/appdata for its config,
 # proxy and CA settings for corporate networks. WIRE_* is wire's own config.
