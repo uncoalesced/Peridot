@@ -202,7 +202,7 @@ if __name__ == "__main__":
     if snapshot:
         argv.remove("--snapshot")
 
-    models_root = Path(__file__).resolve().parent.parent / "models"
+    models_root = __import__("core_system.paths", fromlist=["DATA_DIR"]).DATA_DIR / "models"
 
     try:
         if snapshot:
