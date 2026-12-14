@@ -43,6 +43,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from core_system.paths import DATA_DIR
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -391,7 +393,7 @@ class Fit:
                 f" ~{self.tps:4.0f} tok/s" + (f"  score {self.score}" if self.score else ""))
 
 
-ENGINE_DIR = __import__("core_system.paths", fromlist=["DATA_DIR"]).DATA_DIR / "tools" / "llama-server"
+ENGINE_DIR = DATA_DIR / "tools" / "llama-server"
 _BACKEND_DLL = {"vulkan": "ggml-vulkan.dll", "rocm": "ggml-hip.dll", "sycl": "ggml-sycl.dll"}
 
 
