@@ -245,7 +245,9 @@ def _env_float(name: str, default) -> float:
 # Real environment variables win over .env (override=False). Anything that must
 # change the config in a running process passes it explicitly instead, e.g.
 # ui.spawn_server() sets ACTIVE_MODEL_NAME in the child's env after a model swap.
-load_env(Path(__file__).parent / ".env")
+from core_system.paths import DATA_DIR  # noqa: E402
+
+load_env(DATA_DIR / ".env")
 
 # -----------------------------------------------------------------------------
 # SOVEREIGNTY LOCK (v1.5.4)
@@ -268,7 +270,7 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 # --- SYSTEM PATHS ---
 BASE_DIR: Path = Path(__file__).parent.resolve()
-ROOT_PATH: Path = BASE_DIR
+ROOT_PATH: Path = DATA_DIR  # mutable state; == BASE_DIR in a source checkout
 
 INPUT_PATH: Path = ROOT_PATH / "input"
 PROCESSED_PATH: Path = INPUT_PATH / "processed"
