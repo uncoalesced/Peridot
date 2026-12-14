@@ -343,7 +343,7 @@ def _resolve_default_model(model_dir: Path) -> str:
             fallback = discovered[0] if discovered else DEFAULT_MODEL_NAME
     if fallback != DEFAULT_MODEL_NAME:
         logger.warning(f"{DEFAULT_MODEL_NAME} not found in {model_dir}; using {fallback}. "
-                       "Run install_wizard.py to get the default model.")
+                       f"Run install_wizard.py (source checkout) or put a .gguf file in {model_dir}.")
     return fallback
 
 
