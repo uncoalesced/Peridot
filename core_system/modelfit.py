@@ -391,7 +391,7 @@ class Fit:
                 f" ~{self.tps:4.0f} tok/s" + (f"  score {self.score}" if self.score else ""))
 
 
-ENGINE_DIR = Path(__file__).resolve().parent.parent / "tools" / "llama-server"
+ENGINE_DIR = __import__("core_system.paths", fromlist=["DATA_DIR"]).DATA_DIR / "tools" / "llama-server"
 _BACKEND_DLL = {"vulkan": "ggml-vulkan.dll", "rocm": "ggml-hip.dll", "sycl": "ggml-sycl.dll"}
 
 
