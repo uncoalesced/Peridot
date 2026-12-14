@@ -1,4 +1,4 @@
-"""Workflow hygiene (v1.6.1 A23): permissions set, PyPI job disabled, actions pinned."""
+"""Workflow hygiene (v1.6.1 A23): permissions set, PyPI job gated to stable tags, actions pinned."""
 import re
 from pathlib import Path
 
@@ -21,14 +21,15 @@ def test_every_workflow_sets_permissions():
         assert _load(p)["permissions"] == {"contents": "read"}, p.name
 
 
-def test_pypi_job_is_disabled():
+def test_pypi_job_only_runs_for_stable_tags():
     for p in WORKFLOWS:
         for name, job in _load(p).get("jobs", {}).items():
             if "pypi" in name.lower():
-                assert job.get("if") is False, f"{p.name}:{name} must be `if: false`"
+                assert "contains(github.ref_name, '-')" in str(job.get("if")), f"{p.name}:{name} must skip pre-release tags"
+                assert job.get("environment") == "pypi" and job["permissions"] == {"id-token": "write"}
 
 
-def test_actions_pinned_to_full_sha_except_disabled_pypi():
+def test_actions_pinned_to_full_sha():
     for p in WORKFLOWS:
         for name, job in _load(p).get("jobs", {}).items():
             if job.get("if") is False:
