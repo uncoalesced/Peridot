@@ -17,7 +17,8 @@ from pathlib import Path
 from core_system.envfile import load_env
 
 # 1. ENVIRONMENT BOOTSTRAP
-load_env(Path(__file__).parent / ".env")
+from core_system.paths import DATA_DIR
+load_env(DATA_DIR / ".env")
 
 from config import LOG_PATH, STORAGE_PATH, server_url
 
