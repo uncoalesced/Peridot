@@ -36,7 +36,8 @@ WRITE_BLOCK_PARTS = {".git", ".vscode", "startup", "start menu"}
 DENIED = "Path is outside the folders allowlisted for Sovereign Invocation."
 # Peridot's own install (settings, code, ledger) is never reachable, even when an
 # allowlisted root contains it: a write there could widen the allowlist itself.
-PERIDOT_DIR = Path(__file__).resolve().parent.parent.parent
+from core_system.paths import CODE_DIR, DATA_DIR  # noqa: E402
+PERIDOT_DIR = CODE_DIR
 
 
 def _out(ok, result="", error=""):
@@ -102,7 +103,7 @@ def resolve(raw, write=False, tool="invoke"):
                 best = (root, writable, p)
         if best is not None:
             _root, writable, p = best
-            if ((writable or not write) and not _inside(p, PERIDOT_DIR) and is_file_safe(str(p))[0]
+            if ((writable or not write) and not _inside(p, PERIDOT_DIR) and not _inside(p, DATA_DIR) and is_file_safe(str(p))[0]
                     and not (write and _write_blocked(p))):
                 return p
     log_event("INVOKE_DENIED", f"{tool} {'write' if write else 'read'} {str(raw)[:200]!r}", "WARNING")
