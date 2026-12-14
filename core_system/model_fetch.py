@@ -30,6 +30,7 @@ import logging
 import subprocess
 from pathlib import Path
 
+from core_system.paths import DATA_DIR
 from core_system.security import is_model_download_safe, log_event
 
 logger = logging.getLogger("Peridot-ModelFetch")
@@ -202,7 +203,7 @@ if __name__ == "__main__":
     if snapshot:
         argv.remove("--snapshot")
 
-    models_root = __import__("core_system.paths", fromlist=["DATA_DIR"]).DATA_DIR / "models"
+    models_root = DATA_DIR / "models"
 
     try:
         if snapshot:
