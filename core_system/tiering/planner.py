@@ -29,7 +29,6 @@ import json
 import os
 import re
 import subprocess
-from pathlib import Path
 
 from core_system import modelfit
 
@@ -192,7 +191,7 @@ def plan_json(tensors: list[dict], hardware: dict, ctx: int, model: dict | None 
     return json.dumps(plan(tensors, hardware, ctx, model), sort_keys=True, indent=2) + "\n"
 
 
-CTL_PATH = Path(__file__).resolve().parent.parent.parent / "tools" / ("peridot-ctl.exe" if os.name == "nt" else "peridot-ctl")
+CTL_PATH = __import__("core_system.paths", fromlist=["DATA_DIR"]).DATA_DIR / "tools" / ("peridot-ctl.exe" if os.name == "nt" else "peridot-ctl")
 
 
 def run_plan_json(tensors: list[dict], hardware: dict, ctx: int, model: dict | None = None) -> str:
