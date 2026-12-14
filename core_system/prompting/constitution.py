@@ -74,7 +74,7 @@ def _read_gguf_metadata(model_path: Path) -> tuple[Optional[str], Optional[str]]
     try:
         import sys
         gguf_py_path = str(_PROJECT_ROOT / "llama.cpp" / "gguf-py")
-        if gguf_py_path not in sys.path:
+        if gguf_py_path not in sys.path and Path(gguf_py_path).is_dir():  # absent in a wheel
             sys.path.insert(0, gguf_py_path)
         import gguf
 
