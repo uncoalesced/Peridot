@@ -87,8 +87,9 @@ core_system = ["data/*.json", "extensions/bundled/**/*.py", "extensions/bundled/
 where = ["."]
 # Explicit include: with only an exclude list, find_packages() also walked
 # venv/, backups/ and other non-source trees. These two are the only
-# distributable packages in the repository.
-include = ["core_system*", "benchmarking*"]
+# distributable packages in the repository, plus scripts/ (ui.py imports
+# scripts.fetch_engine for the on-demand engine install).
+include = ["core_system*", "benchmarking*", "scripts"]
 exclude = ["assets*", "docs*", "input*", ".github*", "tests*", "venv*", "backups*"]
 
 [tool.ruff]
