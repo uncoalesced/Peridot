@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------
 
 """
-Discovers user skills and plugins under <BASE_DIR>/extensions.
+Discovers user skills and plugins under <DATA_DIR>/extensions.
 
   extensions/skills/<name>/SKILL.md      frontmatter (name, description) + body
   extensions/plugins/<name>/plugin.json  manifest + entry file, run via sandbox
@@ -26,8 +26,6 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from config import BASE_DIR
-
 from core_system import settings
 
 try:
@@ -35,7 +33,8 @@ try:
 except Exception:  # pragma: no cover - audit is optional at import time
     ghost = None
 
-EXTENSIONS_DIR = Path(BASE_DIR) / "extensions"
+from core_system.paths import DATA_DIR  # noqa: E402
+EXTENSIONS_DIR = DATA_DIR / "extensions"
 _DEFAULT_EXTENSIONS_DIR = EXTENSIONS_DIR
 
 RESERVED_TOOLS = frozenset({"use_skill", "read_file", "list_dir", "write_file"})
