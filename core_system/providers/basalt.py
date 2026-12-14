@@ -34,7 +34,8 @@ from core_system.providers.llama_server import LlamaServerProvider
 
 logger = logging.getLogger("Peridot-Provider-Basalt")
 
-ROOT = Path(__file__).resolve().parents[2]
+from core_system.paths import DATA_DIR  # noqa: E402
+ROOT = DATA_DIR  # tools/ and storage/ live in the data dir
 MIN_CC = 12.0
 _EXE = "basalt.exe" if os.name == "nt" else "basalt"
 # Flags taking a value / switches we forward (docs/configuration/index.md). Everything else is dropped.
