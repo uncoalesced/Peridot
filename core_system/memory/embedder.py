@@ -10,7 +10,6 @@ import os
 import warnings
 import logging
 import threading
-from pathlib import Path
 
 import numpy as np
 
@@ -25,7 +24,7 @@ from core_system.audit import ghost
 # if some earlier run happened to warm the HF cache. Prefer a vendored copy
 # inside the repo so the embedder is genuinely operator-owned and air-gapped.
 EMBEDDER_REPO = "sentence-transformers/all-MiniLM-L6-v2"
-LOCAL_EMBEDDER_DIR = Path(__file__).resolve().parents[2] / "models" / "embeddings" / "all-MiniLM-L6-v2"
+LOCAL_EMBEDDER_DIR = __import__("core_system.paths", fromlist=["DATA_DIR"]).DATA_DIR / "models" / "embeddings" / "all-MiniLM-L6-v2"
 
 class EmbeddingEngine:
     """Singleton CPU-bound embedding generator."""
