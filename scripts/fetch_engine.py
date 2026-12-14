@@ -24,7 +24,9 @@ import sys
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script: find core_system
+from core_system.paths import DATA_DIR  # noqa: E402
+ROOT = DATA_DIR
 TOOLS = ROOT / "tools"
 DOWNLOADS = TOOLS / "downloads"
 MAX_UNPACKED = 6 * 1024 ** 3  # zip-bomb ceiling over all members
@@ -158,7 +160,6 @@ def install_engine(name: str, progress=None, cancel=None) -> Path:
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in PINS:
         sys.exit(f"usage: fetch_engine.py {{{'|'.join(PINS)}}}")
-    sys.path.insert(0, str(ROOT))
     try:
         install_engine(sys.argv[1], progress=print)
     except EngineInstallError as e:
