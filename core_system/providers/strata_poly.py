@@ -42,7 +42,8 @@ from core_system.providers.llama_server import LlamaServerProvider, _contain, _k
 
 logger = logging.getLogger("Peridot-Provider-StrataPoly")
 
-ROOT = Path(__file__).resolve().parents[2]
+from core_system.paths import DATA_DIR  # noqa: E402
+ROOT = DATA_DIR  # tools/ and storage/ live in the data dir
 STORAGE = ROOT / "storage"
 SUPPORTED_FAMILIES = {"qwen4", "qwen4exp"}
 _NEVER = ("--lock-experts", "--mlock", "--no-mmap")  # RAM-pinning flags we refuse to forward
