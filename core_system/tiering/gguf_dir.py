@@ -40,7 +40,8 @@ def shard_paths(path) -> list[Path]:
 
 def _gguf():
     p = str(_ROOT / "llama.cpp" / "gguf-py")
-    if p not in sys.path:
+    # A wheel has no vendored copy; fall back to an installed gguf package.
+    if p not in sys.path and Path(p).is_dir():
         sys.path.insert(0, p)
     import gguf
     return gguf
