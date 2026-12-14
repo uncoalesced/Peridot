@@ -18,13 +18,14 @@ logging.getLogger("sentence_transformers").setLevel(logging.ERROR)
 
 from sentence_transformers import SentenceTransformer
 from core_system.audit import ghost
+from core_system.paths import DATA_DIR
 
 # Sovereign embedder resolution (v1.5.4).
 # The kernel runs with HF_HUB_OFFLINE=1, so passing a bare hub name only works
 # if some earlier run happened to warm the HF cache. Prefer a vendored copy
 # inside the repo so the embedder is genuinely operator-owned and air-gapped.
 EMBEDDER_REPO = "sentence-transformers/all-MiniLM-L6-v2"
-LOCAL_EMBEDDER_DIR = __import__("core_system.paths", fromlist=["DATA_DIR"]).DATA_DIR / "models" / "embeddings" / "all-MiniLM-L6-v2"
+LOCAL_EMBEDDER_DIR = DATA_DIR / "models" / "embeddings" / "all-MiniLM-L6-v2"
 
 class EmbeddingEngine:
     """Singleton CPU-bound embedding generator."""
