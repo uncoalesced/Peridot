@@ -43,3 +43,36 @@ def test_file_tools_never_touch_data_dir(monkeypatch, tmp_path):
     assert filetools.resolve(str(tmp_path / "ok.txt"), write=True) is not None  # control: the root itself works
     assert filetools.resolve(str(target), write=True) is None
     assert filetools.resolve(str(target)) is None  # reads are blocked too
+
+
+def test_state_lands_in_data_dir_not_cwd(tmp_path):
+    """Fresh process (no config stubs): key lock, logs and NO_PROXY with PERIDOT_HOME and an unrelated cwd."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    home, cwd = tmp_path / "home", tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    code_dir = Path(paths.__file__).resolve().parent.parent
+    script = (
+        "import os, json\n"
+        "opened = []\n"
+        "real = os.open\n"
+        "os.open = lambda p, *a, **k: (opened.append(str(p)), real(p, *a, **k))[1]\n"
+        "import config, core_system.security, core_system.enhancedlogger\n"
+        "os.open = real\n"
+        "print(json.dumps({'opened': opened, 'no_proxy': os.environ['no_proxy'], 'NO_PROXY': os.environ['NO_PROXY']}))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("API_KEY", "NO_PROXY")}
+    env.update(PERIDOT_HOME=str(home), PYTHONPATH=str(code_dir), NO_PROXY="corp.example")
+    out = subprocess.run([sys.executable, "-c", script], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert str(home.resolve() / ".env.lock") in got["opened"]
+    assert (home / ".env").read_text().count("API_KEY=") == 1
+    assert (home / "logs").is_dir()
+    assert not any(cwd.iterdir())  # no stray logs/ or lock in the launch folder
+    assert got["NO_PROXY"].startswith("corp.example,") and "127.0.0.1" in got["NO_PROXY"]
+    assert "127.0.0.1" in got["no_proxy"]
