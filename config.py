@@ -15,6 +15,12 @@ from pathlib import Path
 import psutil
 from core_system.envfile import load_env, read_env, set_env_key  # noqa: F401 - re-exported
 
+# requests/urllib honour HTTP_PROXY even for 127.0.0.1; keep engine traffic local.
+for _k in ("NO_PROXY", "no_proxy"):  # same variable on Windows, hence the guard
+    _cur = os.environ.get(_k, "")
+    if "127.0.0.1" not in _cur:
+        os.environ[_k] = ",".join(p for p in (_cur, "127.0.0.1,localhost") if p)
+
 # Initialize basic logging for the bootstrap phase
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | [CONFIG] %(message)s")
 logger = logging.getLogger("Peridot-Config")
@@ -466,7 +472,7 @@ def _ensure_api_key():
     key the server rejects. An O_EXCL lock file serialises the mint; losers
     poll .env until the winner's key appears.
     """
-    lock = BASE_DIR / ".env.lock"
+    lock = ROOT_PATH / ".env.lock"  # beside .env: BASE_DIR is site-packages on a pip install
     deadline = time.monotonic() + 5
     while True:
         key = _env_file_key()
