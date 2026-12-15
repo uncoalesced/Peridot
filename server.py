@@ -555,6 +555,7 @@ def ask_stream():
     """
     events: "queue.Queue[dict]" = queue.Queue()
     gone = threading.Event()  # the client closed the stream
+    started = threading.Event()  # this stream holds the lock: _cancel is now ours to set
 
     @copy_current_request_context
     def worker():
@@ -562,6 +563,8 @@ def ask_stream():
             with _locked(QUEUE_LOCK_TIMEOUT_S) as got:
                 if got and gone.is_set():
                     return  # nobody is reading: do not start a generation
+                if got:
+                    started.set()
                 result = (_busy() if not got else
                           _ask_impl(delta_sink=lambda text: events.put({"delta": text}),
                                     event_sink=events.put))
@@ -585,7 +588,8 @@ def ask_stream():
             # Werkzeug closes this generator when the client drops the stream.
             # Without this the worker generates on and holds inference_lock.
             gone.set()
-            _cancel.set()
+            if started.is_set():  # a stream still queued for the lock must not cut off the running one
+                _cancel.set()
             raise
 
     return Response(stream(), mimetype="application/x-ndjson")
@@ -1260,6 +1264,11 @@ def shutdown():
         try:
             if llm is not None:
                 llm.unload()
+        except Exception:
+            pass
+        try:
+            if ledger:
+                ledger.flush()  # os._exit skips the atexit flush
         except Exception:
             pass
         os._exit(0)
