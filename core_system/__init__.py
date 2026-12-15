@@ -11,5 +11,5 @@
 # MedicalResearchModule, which meant `import core_system.anything` transitively
 # executed all of config.py's import-time side effects (nvidia-smi subprocess,
 # load_dotenv, directory creation, .env write) plus `import pynvml` -- before the
-# requested module was even loaded. Both symbols are imported directly from their
-# own modules by their real consumers (see core.py).
+# requested module was even loaded. CommandRouter is imported directly from its
+# own module by core.py; the research module was never enabled and is gone.
