@@ -37,11 +37,6 @@ from benchmarking import api_client
 SERVER_PATH = Path(__file__).parent.parent / "server.py"
 
 
-def wait_for_health(timeout=200):
-    """Wait for Peridot to answer /health. Polls slowly to avoid hammering Flask."""
-    return wait_for_peridot(timeout=timeout, poll_seconds=2.0)
-
-
 def generate_context(target_tokens: int) -> str:
     """Generate a repetitive string to simulate a large context window."""
     base_text = """Machine learning is a subset of artificial intelligence that focuses on 
@@ -142,7 +137,7 @@ def main():
     )
 
     logger.info("Waiting for VRAM allocation...")
-    if not wait_for_health(timeout=200):
+    if not wait_for_peridot(timeout=200, poll_seconds=2.0):
         logger.error(
             "Kernel offline: Failed to establish health check within 200 seconds."
         )
