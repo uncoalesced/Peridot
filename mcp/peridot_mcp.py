@@ -132,6 +132,7 @@ def parse_env(path) -> dict:
 
 
 def peridot_home() -> Path:
+    """Data dir (holds .env), as core_system/paths.py reads PERIDOT_HOME. Code is always HERE.parent."""
     env = os.environ.get("PERIDOT_HOME")
     return Path(env).expanduser().resolve() if env else HERE.parent
 
@@ -146,7 +147,7 @@ def python_exe() -> str:
     env = os.environ.get("PERIDOT_PYTHON")
     if env:
         return env
-    venv = peridot_home() / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    venv = HERE.parent / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     return str(venv) if venv.is_file() else sys.executable
 
 
@@ -161,9 +162,10 @@ class InvokeError(Exception):
 class PeridotClient:
     """HTTP client for the Peridot server. Everything is injectable for tests."""
 
-    def __init__(self, base_url=None, api_key=None, opener=None, home=None,
+    def __init__(self, base_url=None, api_key=None, opener=None, home=None, code_dir=None,
                  launcher=None, startup_wait_s=STARTUP_WAIT_S, poll_s=1.0):
         self.home = Path(home) if home else peridot_home()
+        self.code_dir = Path(code_dir) if code_dir else HERE.parent
         env = parse_env(self.home / ".env")
         if base_url is None:
             host = env.get("SERVER_HOST") or os.environ.get("SERVER_HOST") or "127.0.0.1"
@@ -187,12 +189,12 @@ class PeridotClient:
             return False
 
     def launch_relay(self) -> bool:
-        relay = self.home / "core_system" / "invocation" / "relay.py"
+        relay = self.code_dir / "core_system" / "invocation" / "relay.py"
         if not relay.is_file():
             log("relay not found:", relay)
             return False
         kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-                        "stderr": subprocess.DEVNULL, "cwd": str(self.home), "close_fds": True}
+                        "stderr": subprocess.DEVNULL, "cwd": str(self.code_dir), "close_fds": True}
         if os.name == "nt":
             kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
                                        | subprocess.CREATE_NEW_PROCESS_GROUP

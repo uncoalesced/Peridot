@@ -154,7 +154,8 @@ def test_policy_from_permissions_and_folders(ext, monkeypatch):
                         lambda d, e, t, a, policy, timeout=30.0: seen.update(policy) or
                         {"ok": True, "result": "r", "error": "", "denied": False})
     assert tools.dispatch("web_search", {})["ok"]
-    assert seen == {"network": True, "read_paths": ["E:/docs", "E:/out"], "write_paths": ["E:/out"], "mem_mb": 512}
+    assert seen == {"network": True, "read_paths": ["E:/docs", "E:/out"], "write_paths": ["E:/out"],
+                    "deny_paths": [str(tools.CODE_DIR), str(tools.DATA_DIR)], "mem_mb": 512}
 
 
 def test_parse_tool_calls():

@@ -10,9 +10,9 @@ import logging
 import json
 import threading
 from datetime import datetime
-from pathlib import Path
+from core_system.paths import DATA_DIR
 
-LOG_DIR = Path("logs")
+LOG_DIR = DATA_DIR / "logs"  # not cwd
 LOG_FILE = LOG_DIR / "system.log"
 JSON_LOG_FILE = LOG_DIR / "system.json"
 
@@ -109,27 +109,3 @@ logger = EnhancedLogger.get_instance()
 
 def get_instance():
     return logger
-
-
-def summarize_logs(lines=10):
-    """Returns the last N lines from the text log."""
-    if not LOG_FILE.exists():
-        return "No logs found."
-    try:
-        with open(LOG_FILE, "r", encoding="utf-8") as f:
-            all_lines = f.readlines()
-            return "".join(all_lines[-lines:])
-    except Exception as e:
-        return f"Error reading logs: {e}"
-
-
-def summarize_logs_json(lines=5):
-    """Returns the last N lines from the JSON log."""
-    if not JSON_LOG_FILE.exists():
-        return "No JSON logs found."
-    try:
-        with open(JSON_LOG_FILE, "r", encoding="utf-8") as f:
-            all_lines = f.readlines()
-            return "".join(all_lines[-lines:])
-    except Exception as e:
-        return f"Error reading logs: {e}"

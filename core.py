@@ -15,8 +15,7 @@ import importlib
 
 from core_system.enhancedlogger import logger
 from core_system.command_router import CommandRouter
-from core_system.research import MedicalResearchModule
-from core_system.security import MAX_INPUT_CHARS, sanitize_input, load_constitution
+from core_system.security import MAX_INPUT_CHARS, sanitize_input
 from config import AI_SERVER_URL, SHUTDOWN_URL, API_KEY, server_url
 
 from core_system.memory.chat_ledger import get_chat_ledger
@@ -114,11 +113,8 @@ class PeridotCore:
         self.ears = None
         self.last_interaction_time = time.time()
         self.current_session_id = None
-        
-        self.constitution = load_constitution()
 
         # Core Modules
-        self.research = MedicalResearchModule(core=self)
         self.command_router = CommandRouter(core=self)
         
         # Phase 4: Chat Ledger for persistent multi-session memory
@@ -423,9 +419,6 @@ class PeridotCore:
         self.running = False
         if self.ui:
             self.ui.display_system_message("Severing Neural Link and Pausing Hardware...")
-
-        if self.research:
-            self.research.disable()
 
         try:
             headers = {

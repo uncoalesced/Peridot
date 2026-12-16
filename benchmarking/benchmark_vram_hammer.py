@@ -23,11 +23,6 @@ from benchmarking.utils.benchmark_utils import (
 )
 
 
-def get_vram_used():
-    """Used VRAM in MB, via the shared NVML helper."""
-    return get_vram_mb()["used"]
-
-
 def run_hammer_test():
     logger.info("\n" + "=" * 60)
     logger.info("PERIDOT VRAM HAMMER DIAGNOSTIC")
@@ -42,7 +37,7 @@ def run_hammer_test():
     )
 
     # 1. Baseline
-    baseline = get_vram_used()
+    baseline = get_vram_mb()["used"]
     logger.info(f"[1/4] Baseline VRAM: {baseline:.2f} MB")
 
     # 2. Allocation
@@ -50,7 +45,7 @@ def run_hammer_test():
     try:
         # Forcing 4GB of zero-filled memory on the RTX 5050
         dummy_tensor = torch.zeros((1024, 1024, 1024), device="cuda")
-        active_vram = get_vram_used()
+        active_vram = get_vram_mb()["used"]
         logger.info(f"      Active Stress VRAM: {active_vram:.2f} MB")
     except Exception as e:
         logger.error(f"      Allocation failed: {e}")
@@ -69,7 +64,7 @@ def run_hammer_test():
     latency = (end_time - start_time) * 1000
 
     # 4. Final Telemetry
-    final_vram = get_vram_used()
+    final_vram = get_vram_mb()["used"]
     result.add_measurement(latency)
 
     logger.info("[4/4] Purge Complete.")
