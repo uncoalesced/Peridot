@@ -68,7 +68,7 @@ psutil==7.2.2
 
 # --- Voice / audio telemetry ---
 openai-whisper==20250625
-SpeechRecognition==3.16.1
+SpeechRecognition==3.18.0
 # No first-party `import pyaudio`, but speech_recognition.Microphone (ears.py)
 # imports it at runtime; without it voice input fails on a fresh install.
 PyAudio==0.2.14
