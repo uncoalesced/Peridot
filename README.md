@@ -14,9 +14,9 @@
 </div>
 
 
-### `SOVEREIGN LOCAL AI KERNEL — v1.6.2`
+### `SOVEREIGN LOCAL AI KERNEL — v1.6.3`
 
-### `PERIDOT SOVEREIGN KERNEL v1.6.2 [AGENTIC]`
+### `PERIDOT SOVEREIGN KERNEL v1.6.3 [AGENTIC]`
 
 [![STATUS](https://img.shields.io/badge/STATUS-STABLE-00ff19?style=for-the-badge&labelColor=0a0a0a)](https://github.com/uncoalesced/Peridot/releases)
 [![PLATFORM](https://img.shields.io/badge/PLATFORM-WINDOWS_%7C_LINUX-0078D4?style=for-the-badge&labelColor=0a0a0a)](docs/markdowns/COMMUNITY_INSTALL.md)
