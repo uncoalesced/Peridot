@@ -9,13 +9,13 @@
 import os
 import threading
 from datetime import datetime
-from pathlib import Path
 
 # Try to get centralized log path from config, fallback to local 'logs'
 try:
     from config import LOG_PATH
 except ImportError:
-    LOG_PATH = Path("logs")
+    from core_system.paths import DATA_DIR
+    LOG_PATH = DATA_DIR / "logs"
 
 class GhostLogger:
     """

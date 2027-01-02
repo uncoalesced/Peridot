@@ -42,11 +42,6 @@ except ImportError:
 SERVER_PATH = Path(__file__).parent.parent / "server.py"
 
 
-def wait_for_health(timeout=200):
-    """Wait for Peridot to answer /health. Polls slowly to avoid hammering Flask."""
-    return wait_for_peridot(timeout=timeout, poll_seconds=2.0)
-
-
 def measure_cold_start():
     """Measure cold start time."""
     logger.info("Measuring cold start time...")
@@ -85,7 +80,7 @@ def measure_cold_start():
     logger.info(f"  Process started (PID: {proc.pid})")
     logger.info("  Waiting for VRAM allocation and API readiness...")
 
-    if not wait_for_health(timeout=200):
+    if not wait_for_peridot(timeout=200, poll_seconds=2.0):
         logger.error(
             "  Peridot did not become ready within 200 seconds. Killing process."
         )

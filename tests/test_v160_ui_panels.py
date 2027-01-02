@@ -262,7 +262,6 @@ def test_shutdown_closes_the_window_on_the_tk_thread(monkeypatch):
     calls = []
     c.ui = SimpleNamespace(display_system_message=lambda m: None, _on_closing=object(),
                            ui_call=lambda fn, *a: calls.append((fn, a)))
-    c.research = None
     monkeypatch.setattr(core.requests, "post", lambda *a, **k: None)
     c.shutdown()  # must not raise SystemExit
     assert calls == [(c.ui._on_closing, (True,))]  # force: engine is already down

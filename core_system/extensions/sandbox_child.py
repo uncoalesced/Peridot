@@ -147,12 +147,22 @@ def _install_policy(plugin_dir: str, policy: dict, denials: list) -> None:
                 *(paths.get(k) for k in ("stdlib", "platstdlib", "purelib", "platlib")),
                 *(p for p in sys.path if p)]
     write_roots = roots(policy.get("write_paths") or [])
-    read_roots = write_roots + roots(policy.get("read_paths") or []) + roots([plugin_dir]) + roots(sys_dirs)
+    user_read_roots = write_roots + roots(policy.get("read_paths") or [])
+    sys_roots = roots([plugin_dir]) + roots(sys_dirs)
+    # Peridot's own code/data stay off-limits even under an allowlisted parent (the key,
+    # the allowlist itself). Only allowlist-derived roots are cut: on a pip install the
+    # code dir *is* site-packages, which imports need.
+    deny_roots = roots(policy.get("deny_paths") or [])
     network = bool(policy.get("network"))
 
-    def allowed(path, rs) -> bool:
-        p = norm(path)
-        return any((p + os.sep).startswith(r) for r in rs)
+    def under(p, rs) -> bool:
+        return any(p.startswith(r) for r in rs)
+
+    def allowed(path, write: bool) -> bool:
+        p = norm(path) + os.sep
+        if write:
+            return under(p, write_roots) and not under(p, deny_roots)
+        return under(p, sys_roots) or (under(p, user_read_roots) and not under(p, deny_roots))
 
     def deny(event, detail):
         denials.append(f"{event}: {detail}")
@@ -167,7 +177,7 @@ def _install_policy(plugin_dir: str, policy: dict, denials: list) -> None:
                 write = any(c in mode for c in "wax+")
             else:
                 write = bool((flags or 0) & _WRITE_FLAGS)
-            if not allowed(path, write_roots if write else read_roots):
+            if not allowed(path, write):
                 deny(event, f"{'write' if write else 'read'} {path!r}")
         elif event in _NET_EVENTS:
             if not network:
@@ -178,9 +188,8 @@ def _install_policy(plugin_dir: str, policy: dict, denials: list) -> None:
         elif event in _DENY_EXACT or event.startswith(_DENY_PREFIX):
             deny(event, "not permitted")
         elif event in _WRITE_EVENTS or event in _LIST_EVENTS:
-            rs = write_roots if event in _WRITE_EVENTS else read_roots
             for a in args:
-                if isinstance(a, (str, bytes, os.PathLike)) and not allowed(a, rs):
+                if isinstance(a, (str, bytes, os.PathLike)) and not allowed(a, event in _WRITE_EVENTS):
                     deny(event, repr(a))
 
     sys.addaudithook(hook)

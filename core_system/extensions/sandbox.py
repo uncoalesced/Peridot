@@ -13,7 +13,7 @@ payload on stdin, shell=False, no console window, result as JSON on the last
 stdout line. The child (sandbox_child.py) applies OS resource limits and an
 audit-hook policy before importing the plugin.
 
-policy = {"network": bool, "read_paths": [str], "write_paths": [str], "mem_mb": 512}
+policy = {"network": bool, "read_paths": [str], "write_paths": [str], "deny_paths": [str], "mem_mb": 512}
 """
 
 import json

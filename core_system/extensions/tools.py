@@ -20,6 +20,7 @@ import time
 
 from core_system import settings
 from core_system.extensions import registry, sandbox, wire_runner
+from core_system.paths import CODE_DIR, DATA_DIR
 from core_system.prompting.constitution import FUNCTION_RE, TOOL_CALL_RE, strip_tool_markup
 
 try:
@@ -187,7 +188,8 @@ def _dispatch(name, arguments, allow_files, offline=False):
             return _out(r["ok"], r["result"], r["error"])
     network = plugin.permissions["network"]
     read, write = _folder_policy() if plugin.permissions["files"] == "allowlist" else ([], [])
-    policy = {"network": network, "read_paths": read, "write_paths": write, "mem_mb": 512}
+    policy = {"network": network, "read_paths": read, "write_paths": write,
+              "deny_paths": [str(CODE_DIR), str(DATA_DIR)], "mem_mb": 512}
     r = sandbox.run_tool(plugin.path, plugin.entry, name, arguments, policy)
     return _out(r["ok"], r["result"], r["error"])
 

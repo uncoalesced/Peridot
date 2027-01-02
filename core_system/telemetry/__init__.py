@@ -17,7 +17,8 @@ from core_system.audit import ghost
 try:
     from config import LOG_PATH as _LOG_PATH
 except Exception:  # config unavailable (stubbed in some tests)
-    _LOG_PATH = Path("logs")
+    from core_system.paths import DATA_DIR
+    _LOG_PATH = DATA_DIR / "logs"
 
 _SAVE_INTERVAL_S = 5.0
 

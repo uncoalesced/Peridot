@@ -85,6 +85,36 @@ def test_write_into_write_paths_ok(tmp_path):
     assert (out / "sub" / "f.txt").read_text() == "written"
 
 
+def test_deny_paths_beat_allowlisted_parent_but_not_imports(tmp_path):
+    """Allowlisting a home folder must not expose Peridot's own data (.env, settings);
+    denying the Python install (pip-install case: code dir == site-packages) must not break imports."""
+    home = tmp_path / "home"
+    peridot = home / "peridot_data"
+    peridot.mkdir(parents=True)
+    (peridot / ".env").write_text("API_KEY=x")
+    (home / "notes.txt").write_text("ok")
+    d = _plugin(tmp_path, """
+        def tool(op, p=""):
+            if op == "read":
+                return open(p).read()
+            if op == "write":
+                with open(p, "w") as f:
+                    f.write("x")
+            import itsdangerous  # pure-python site-packages module
+            return "imported"
+    """)
+    policy = dict(POLICY, read_paths=[str(home)], write_paths=[str(home)], deny_paths=[str(peridot), sys.prefix])
+    r = _run(d, {"op": "read", "p": str(home / "notes.txt")}, policy)
+    assert r["ok"] and r["result"] == "ok", r
+    r = _run(d, {"op": "read", "p": str(peridot / ".env")}, policy)
+    assert not r["ok"] and r["denied"], r
+    r = _run(d, {"op": "write", "p": str(peridot / "settings.json")}, policy)
+    assert not r["ok"] and r["denied"], r
+    assert not (peridot / "settings.json").exists()
+    r = _run(d, {"op": "import"}, policy)
+    assert r["ok"] and r["result"] == "imported", r
+
+
 def test_network_denied(tmp_path):
     d = _plugin(tmp_path, """
         import socket

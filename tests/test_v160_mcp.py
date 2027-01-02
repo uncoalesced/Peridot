@@ -197,8 +197,21 @@ def test_client_unreachable_launches_relay_then_gives_up(tmp_path):
 
 
 def test_missing_relay_does_not_launch(tmp_path):
-    client = pm.PeridotClient(home=tmp_path, api_key="k")
+    client = pm.PeridotClient(home=tmp_path, code_dir=tmp_path, api_key="k")
     assert client.launch_relay() is False
+
+
+def test_relay_comes_from_code_dir_not_data_home(tmp_path, monkeypatch):
+    """PERIDOT_HOME is the data dir (core_system/paths.py); relay and venv still come from this checkout."""
+    monkeypatch.setenv("PERIDOT_HOME", str(tmp_path))
+    spawned = []
+    monkeypatch.setattr(pm.subprocess, "Popen", lambda argv, **kw: spawned.append((argv, kw)))
+    client = pm.PeridotClient(api_key="k")
+    assert client.home == tmp_path.resolve()
+    assert client.launch_relay() is True
+    argv, kw = spawned[0]
+    assert Path(argv[1]) == pm.HERE.parent / "core_system" / "invocation" / "relay.py"
+    assert kw["cwd"] == str(pm.HERE.parent)
 
 
 # --------------------------------------------------------------------------- .env

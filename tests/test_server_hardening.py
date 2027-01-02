@@ -243,6 +243,34 @@ def test_cancel_reports_false_unless_an_ask_is_running(srv):
     srv._cancel.clear()
 
 
+def test_dropped_queued_stream_does_not_cancel_the_running_one(srv, monkeypatch):
+    """Client B gives up while A's generation holds the lock: A must not be cancelled."""
+    import json
+    import queue
+
+    seeded = []
+
+    class SeededQueue(queue.Queue):  # first queue made = the stream's events; gives it something to yield
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            if not seeded:
+                seeded.append(self)
+                self.put({"delta": "x"})
+
+    monkeypatch.setattr(srv.queue, "Queue", SeededQueue)
+    monkeypatch.setattr(srv, "QUEUE_LOCK_TIMEOUT_S", 0.3)
+    try:
+        with srv.inference_lock:  # A is generating
+            gen = iter(srv.ask_stream().body)
+            assert json.loads(next(gen)) == {"delta": "x"}
+            gen.close()  # B's client disconnects while B still waits for the lock
+            assert not srv._cancel.is_set()
+        assert srv.inference_lock.acquire(timeout=2)  # B's worker let go without generating
+        srv.inference_lock.release()
+    finally:
+        srv._cancel.clear()
+
+
 def test_ask_clears_its_active_flag(srv):
     srv.llm = ScriptedLLM(ANSWER)
     srv.ask()
@@ -256,11 +284,14 @@ def test_shutdown_sends_kernel_event_only_from_exit_process(srv, monkeypatch):
     monkeypatch.setattr(srv, "send_fah_command", lambda cmd: True)
     exited = []
     monkeypatch.setattr(srv.os, "_exit", exited.append)
+    flushed = []
+    monkeypatch.setattr(srv, "ledger", types.SimpleNamespace(flush=lambda: flushed.append(len(exited))))
 
     assert status(srv.shutdown()) == 200
     assert "SHUTDOWN" not in drain_kernel(srv) and not exited
     timers[0]()
     assert "SHUTDOWN" in drain_kernel(srv) and exited == [0]
+    assert flushed == [0]  # flushed before os._exit, which skips atexit
 
 
 # --------------------------------------------------------------------------- A14
